@@ -34,6 +34,9 @@
  * Callers must treat the returned event array as immutable: it is shared
  * across polls (the route only `filter`s it, and the subtree merge copies
  * before renumbering).
+ *
+ * The module also owns the WHOLE stored-header list (`persistence.list`) the
+ * same route consults — see {@link listSessionHeadersCached} below.
  */
 import { readPersistedSession, type PersistedSession } from './session-store.ts'
 import type { SidebarSessionPersistenceService } from './context-types.ts'
@@ -220,4 +223,63 @@ export async function readPersistedSessionCached(
   })()
   state.inflight.set(sessionId, promise)
   return promise.finally(() => { state.inflight.delete(sessionId) })
+}
+
+// ── The stored-headers list (`persistence.list`) ────────────────────────────
+
+/** Freshness window of the whole stored-header list. Why 2 s is safe: the
+ *  list feeds ONLY the changes route's subtree walk START SET
+ *  (`collectSubtreeIds` — which sessions even belong to a poll's answer).
+ *  Within 2 s the session-tree MEMBERSHIP virtually never changes, so the
+ *  start set is unaffected; in the pathological case a brand-new child
+ *  session is missed by at most one poll window and the next poll folds it
+ *  in. The per-session EVENT CONTENT is never cached here — that is the
+ *  revision-guarded regime above. Without this, every `changes.ops` poll
+ *  (~4/s while an agent works) re-enumerated the whole session tree on the
+ *  host, a minutes-scale stall on large deployments. */
+const HEADERS_LIST_TTL_MS = 2_000
+
+/** One cached list answer per service (a handful of services per process —
+ *  no LRU needed, the same strong-Map rationale as `serviceCaches`). */
+interface HeadersListState {
+  headers: readonly { header: Record<string, unknown> }[]
+  /** Age anchor for the TTL (`Date.now()` at compute). */
+  at: number
+}
+
+const headersListStates = new Map<SidebarSessionPersistenceService, HeadersListState>()
+/** One shared enumeration per service: the root poll and its subtree
+ *  children's frames land within milliseconds of each other and must not
+ *  each re-enumerate the tree. */
+const headersListInflight = new Map<SidebarSessionPersistenceService, Promise<readonly { header: Record<string, unknown> }[] | undefined>>()
+
+/**
+ * Read the host's whole stored-header list through a 2 s TTL cache — the
+ * drop-in twin of a bare `persistence.list()` for the changes route.
+ *
+ * - Absent capability (`list` not a function) → `undefined`, exactly what
+ *   the route's feature-detect branch produces.
+ * - Fresh entry → served as-is (no host enumeration; the array is shared and
+ *   must be treated as immutable).
+ * - In-flight enumeration → shared (same settlement, failure included: a
+ *   failed `list()` REJECTS uncached, so the route's degrade-and-warn path
+ *   behaves exactly as before).
+ */
+export async function listSessionHeadersCached(
+  persistence: SidebarSessionPersistenceService,
+): Promise<readonly { header: Record<string, unknown> }[] | undefined> {
+  const list = (persistence as { list?: () => Promise<readonly { header: Record<string, unknown> }[] | undefined> }).list
+  if (typeof list !== 'function') return undefined
+  const cached = headersListStates.get(persistence)
+  if (cached !== undefined && Date.now() - cached.at < HEADERS_LIST_TTL_MS) return cached.headers
+  const pending = headersListInflight.get(persistence)
+  if (pending !== undefined) return pending
+  const promise = list.call(persistence).then((listed) => {
+    // Store only a real list: a malformed answer poisons nothing and the
+    // next poll re-enumerates.
+    if (Array.isArray(listed)) headersListStates.set(persistence, { headers: listed, at: Date.now() })
+    return listed
+  }).finally(() => { headersListInflight.delete(persistence) })
+  headersListInflight.set(persistence, promise)
+  return promise
 }

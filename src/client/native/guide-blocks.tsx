@@ -321,11 +321,17 @@ export function registerGuideBlocks(ctx: Context, service: BetterSidebarService)
     const guideRoots = Array.from(doc.querySelectorAll<HTMLElement>('[data-sidebar-right-guide]'))
     if (guideRoots.length === 0) {
       // guide 全部消失（SPA 导走 / 面板关闭）：收掉全部 portal 与样式标签，
-      // 下次 guide 出现时按需重建。
+      // 下次 guide 出现时按需重建。已经收干净（含首次 sync 且页面无 guide）
+      // 就直接返回——流式输出期间的变异批不再付 unmount/样式遍历。
+      if (portals.size === 0 && styleTag === undefined) return
       unmountAll()
       removeStyle()
       return
     }
+    // 稳态早退：根集合与 portal 一一对应（无新根、无孤儿、每个根都有
+    // portal）时什么都不用做。这是 observer 回调的绝对多数路径——宿主
+    // 流式输出期间每帧的变异批在此零成本返回，不再走 portal 遍历。
+    if (guideRoots.length === portals.size && guideRoots.every(rootElement => portals.has(rootElement))) return
     ensureStyle()
     // 宿主替换过 guide 根（或根已脱离文档）：旧 portal 一并卸载。
     for (const rootElement of [...portals.keys()]) {
@@ -351,13 +357,26 @@ export function registerGuideBlocks(ctx: Context, service: BetterSidebarService)
     }
   }
 
-  const observer = new MutationObserver(sync)
+  // rAF 合并：宿主流式输出把 documentElement 的变异按批抛来（一帧多批），
+  // 每批一次全页查询会把主线程打满。合成到每帧最多一次 sync；延迟的一帧
+  // 对「装饰性入口」无感。卸载时取消未触发的帧，不留悬空回调。
+  let frame: number | undefined
+  const scheduleSync = (): void => {
+    if (frame !== undefined) return
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      sync()
+    })
+  }
+
+  const observer = new MutationObserver(scheduleSync)
   observer.observe(doc.documentElement, {
     childList: true,
     subtree: true,
   })
   sync()
   return () => {
+    if (frame !== undefined) cancelAnimationFrame(frame)
     observer.disconnect()
     unmountAll()
     removeStyle()

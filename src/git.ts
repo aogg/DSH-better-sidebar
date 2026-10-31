@@ -34,6 +34,7 @@ import { readdir } from 'node:fs/promises'
 import { isAbsolute, join, relative } from 'node:path'
 import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
+import { gitQueueKey, runInGitQueue } from './git-queue.ts'
 
 /** A parsed `git status --porcelain=v1 -z` entry. */
 export interface GitStatusEntry {
@@ -903,9 +904,17 @@ function addLineCounts(into: Map<string, GitLineCounts>, from: Map<string, GitLi
 }
 
 /**
- * Working-tree status (untracked included). `--untracked-files=all` lists
- * the contents of new directories as individual entries, while preserving
- * repository discovery and explicit repository selection for workspace roots.
+ * Working-tree status (untracked included), through the GLOBAL git queue:
+ * the status answer is deliberately never cached (a stale change list is
+ * worse than a queued one), so the queue is the storm valve instead — a
+ * re-pull burst (every `/sidebar/ws/git` notice re-asks, a few times per
+ * second while an agent writes files) shares one in-flight execution per
+ * (cwd, selected) key and otherwise waits its turn, so the ~5 git processes
+ * of one batch never pile up ×N. See ./git-queue.ts.
+ *
+ * `--untracked-files=all` lists the contents of new directories as individual
+ * entries, while preserving repository discovery and explicit repository
+ * selection for workspace roots.
  *
  * The per-path line counts (#131) ride this SAME read: one batch of three git
  * processes answers status and both numstat sides together, never one process
@@ -913,7 +922,11 @@ function addLineCounts(into: Map<string, GitLineCounts>, from: Map<string, GitLi
  * costs only the counts (the rows fall back to their count-less rendering) —
  * the status answer itself must never fail because of it.
  */
-export async function status(cwd: string, selected?: string): Promise<GitStatusResult> {
+export function status(cwd: string, selected?: string): Promise<GitStatusResult> {
+  return runInGitQueue(gitQueueKey('status', [cwd, selected ?? '']), () => statusCompute(cwd, selected))
+}
+
+async function statusCompute(cwd: string, selected?: string): Promise<GitStatusResult> {
   const repositories = await repoRoots(cwd)
   if (repositories.length === 0) return { isRepo: false, entries: [], repositories: [] }
   const root = await repoRoot(cwd, selected)
@@ -1006,6 +1019,20 @@ export async function statusPaths(
       'status',
     )
   }
+  // Through the GLOBAL git queue, exactly like the full {@link status}: the
+  // per-path read is never cached, the queue merges concurrent same-key reads
+  // (the notice burst asks overlapping path sets; identical ones share one
+  // execution) and bounds how many batches spawn at once. The key carries the
+  // paths verbatim — order included — so only genuinely identical requests
+  // merge.
+  return runInGitQueue(gitQueueKey('statusPaths', [cwd, selected ?? '', ...paths]), () => statusPathsCompute(cwd, paths, selected))
+}
+
+async function statusPathsCompute(
+  cwd: string,
+  paths: readonly string[],
+  selected?: string,
+): Promise<GitStatusPathsResult> {
   const repositories = await repoRoots(cwd)
   if (repositories.length === 0) return { isRepo: false, entries: [], ignored: [] }
   const root = await repoRoot(cwd, selected)

@@ -25,6 +25,16 @@ import css from './changes.module.css'
 /** The plugin-owned setting key (mirrored host-side in src/index.ts). */
 export const COMMIT_MODEL_SETTING_KEY = 'commitModel'
 
+/** The git command queue's global concurrency cap (mirrored host-side in
+ *  src/index.ts `gitQueueMaxConcurrentOf`): stored in the SAME descriptor
+ *  blob (`pluginSettings.git`), 1-4, default 1. One process-wide number on
+ *  purpose — the queue bounds the shared host event loop's git budget, not
+ *  one checkout's. */
+export const GIT_QUEUE_CONCURRENCY_SETTING_KEY = 'maxConcurrent'
+
+/** Allowed range, mirrored from the host's GIT_QUEUE_MAX_CONCURRENT_LIMIT. */
+const GIT_QUEUE_CONCURRENCY_LIMIT = 4
+
 /** Cap of the filtered candidate list (a huge catalog stays scrollable). */
 const OPTION_LIMIT = 40
 
@@ -90,6 +100,12 @@ export function CommitModelSettings(props: SidebarSettingsRenderProps) {
   const [query, setQuery] = useState('')
   const [invalid, setInvalid] = useState(false)
   const [open, setOpen] = useState(false)
+  // The stored queue concurrency (absent/invalid → 1), clamped client-side
+  // too so the select can never render a value the host would clamp away.
+  const storedConcurrency = pluginSettings[GIT_QUEUE_CONCURRENCY_SETTING_KEY]
+  const concurrency = typeof storedConcurrency === 'number' && Number.isFinite(storedConcurrency)
+    ? Math.min(Math.max(Math.round(storedConcurrency), 1), GIT_QUEUE_CONCURRENCY_LIMIT)
+    : 1
 
   useEffect(() => {
     if (sessionId === undefined) return
@@ -252,6 +268,26 @@ export function CommitModelSettings(props: SidebarSettingsRenderProps) {
         <Notice kind="hint" tone="inline">{t('commitModelEmpty')}</Notice>
       )}
       {error !== null && <Notice kind="error" tone="inline">{error}</Notice>}
+      {/* The git command queue's global concurrency (host-side clamped 1-4):
+          a plain select — five values would be noise, and the queue exists to
+          KEEP the default at 1. Writes take effect on the next queued git
+          command without a restart. */}
+      <div className={css.commitModelRow}>
+        <span className={css.commitModelTitle}>{t('gitQueueConcurrencyTitle')}</span>
+        <select
+          className={css.commitModelSelect}
+          value={concurrency}
+          aria-label={t('gitQueueConcurrencyTitle')}
+          onChange={(event) => {
+            updatePluginSetting(GIT_QUEUE_CONCURRENCY_SETTING_KEY, Number(event.currentTarget.value))
+          }}
+        >
+          {Array.from({ length: GIT_QUEUE_CONCURRENCY_LIMIT }, (_, index) => index + 1).map(option => (
+            <option key={option} value={option}>{option}</option>
+          ))}
+        </select>
+      </div>
+      <div className={css.commitModelDesc}>{t('gitQueueConcurrencyDesc')}</div>
     </div>
   )
 }

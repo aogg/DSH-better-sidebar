@@ -72,7 +72,9 @@ import { createAssistantLiveBuffer, type AssistantLiveBuffer } from './assistant
 import { readJsonBody, readTextBody, requireString, SidebarError, writeError, writeJson, writeOk } from './wire.ts'
 import { streamFileToResponse } from './file-stream.ts'
 import { readPersistedSession } from './session-store.ts'
-import { readPersistedSessionCached } from './session-cache.ts'
+import { listSessionHeadersCached, readPersistedSessionCached } from './session-cache.ts'
+import { throttleChangesOps } from './changes-throttle.ts'
+import { configureGitQueue, GIT_QUEUE_MAX_CONCURRENT_LIMIT } from './git-queue.ts'
 import { collectSubtreeIds, mergeSubtreeEvents, type SubtreeEventPart } from './changes-subtree.ts'
 import { BlockAssembler, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import {
@@ -361,6 +363,40 @@ function pinnedCommitRouteOf(getSettings: () => SidebarSettingsFace | undefined)
   const blob = (pluginSettings as Record<string, unknown>).git
   if (blob === null || typeof blob !== 'object') return undefined
   return parseModelRoute((blob as Record<string, unknown>)[COMMIT_MODEL_SETTING_KEY])
+}
+
+/** The git queue's global concurrency, user-configured through the Git tab's
+ *  settings panel (`pluginSettings.git.maxConcurrent`, 1-4; absent/invalid =
+ *  undefined = keep the queue default of 1). One number covers EVERY
+ *  workspace and session on purpose: the queue exists because git batches
+ *  starve the host's single event loop, and that budget is process-wide, not
+ *  per-checkout — a per-workspace setting would just re-create the storm by
+ *  addition. */
+function gitQueueMaxConcurrentOf(getSettings: () => SidebarSettingsFace | undefined): number | undefined {
+  const value = getSettings()?.get().value
+  if (value === null || typeof value !== 'object') return undefined
+  const pluginSettings = (value as { pluginSettings?: unknown }).pluginSettings
+  if (pluginSettings === null || typeof pluginSettings !== 'object') return undefined
+  const blob = (pluginSettings as Record<string, unknown>).git
+  if (blob === null || typeof blob !== 'object') return undefined
+  const raw = (blob as Record<string, unknown>).maxConcurrent
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined
+}
+
+/** Push the user's configured concurrency into the queue (clamped inside).
+ *  Called at settings-face mount and again after every `settings.update`, so
+ *  a change lands WITHOUT a host restart or a page reload. A missing logger
+ *  keeps the queue's slow/timeout lines silent, never breaks the queue. */
+function applyGitQueueConfig(
+  getSettings: () => SidebarSettingsFace | undefined,
+  logger?: { info?(message: string, ...args: unknown[]): void; warn?(message: string, ...args: unknown[]): void },
+): void {
+  const raw = gitQueueMaxConcurrentOf(getSettings)
+  const applied = configureGitQueue({
+    ...(raw !== undefined ? { maxConcurrent: raw } : {}),
+    emit: (level, message) => { (level === 'warn' ? logger?.warn : logger?.info)?.('%s', message) },
+  })
+  if (raw !== undefined) logger?.info?.('dsh-better-sidebar: git queue concurrency = %d', applied)
 }
 
 /**
@@ -1434,78 +1470,93 @@ function buildApi(
       // log opens on a tool event (subagent seeds do) carries seq 0, which a
       // literal `> 0` comparison would drop, so the absent case floors at -1.
       const afterSeq = rawAfter ?? -1
-      const persistence = ctx.get('sessionPersistence')
-      // Stored headers feed the subtree walk; the list is a feature-detected
-      // host capability, so its absence (or a failure) degrades to the root
-      // session alone rather than failing the poll.
-      let headers: readonly { header: Record<string, unknown> }[] | undefined
-      if (persistence !== undefined && typeof persistence.list === 'function') {
-        try {
-          const listed = await persistence.list()
-          if (Array.isArray(listed)) headers = listed
-        } catch (error) {
-          ctx.logger?.warn?.('dsh-better-sidebar: stored session header list failed; changes.ops answers the root session only')
-          ctx.logger?.warn?.(error)
-        }
-      }
-      const subtreeIds = collectSubtreeIds(headers, sessionId)
-      // Epoch-ms cursors (a merged window's `lastSeq`) sit far above 1e12
-      // while a per-log seq counter never gets near it, so the threshold
-      // tells "this client is already on the merged time cursor" apart from
-      // a plain log position.
-      const TIME_SCALE_CURSOR = 1e12
-      if (subtreeIds.length === 1 && afterSeq <= TIME_SCALE_CURSOR) {
-        let events: readonly SidebarSessionEvent[] | undefined = ctx.sessions.get(sessionId)?.snapshotEvents()
-        if (events === undefined && persistence !== undefined) {
+      // Repeat-pull throttle (see ./changes-throttle.ts): the session ops
+      // frame fires for EVERY durable log row (250 ms coalesced), so while an
+      // agent works this route is pulled ~4×/s with the SAME (session,
+      // cursor) question. Within 1 s a literal repeat is answered with the
+      // last successful answer and overlapping asks share one computation;
+      // the cursor is part of the key, so an ADVANCED poll always computes
+      // fresh — nothing here can serve a window behind what the client
+      // already has. The whole answer is the throttled unit (live snapshots
+      // included): 1 s of staleness is exactly the trade this route's 2.5 s
+      // poll already makes, just applied to the burst.
+      return throttleChangesOps(sessionId, afterSeq, async () => {
+        const persistence = ctx.get('sessionPersistence')
+        // Stored headers feed the subtree walk; the list is a feature-detected
+        // host capability, so its absence (or a failure) degrades to the root
+        // session alone rather than failing the poll. Read through a 2 s TTL
+        // cache (see listSessionHeadersCached): the list only picks the walk's
+        // START SET (which sessions exist), and re-enumerating the host's
+        // whole session tree ~4×/s was stalling the shared event loop.
+        let headers: readonly { header: Record<string, unknown> }[] | undefined
+        if (persistence !== undefined && typeof persistence.list === 'function') {
           try {
-            // Cold read through the session cache: a finished session's
-            // persisted log parses once, then every poll is one `stat` (or a
-            // TTL hit). A live session never reaches this line — the in-memory
-            // snapshot above answers first.
-            events = (await readPersistedSessionCached(persistence, sessionId)).events
-          } catch {
-            // Cold read unavailable (session never persisted): an empty
-            // window is the honest answer, not a wire error.
+            const listed = await listSessionHeadersCached(persistence)
+            if (Array.isArray(listed)) headers = listed
+          } catch (error) {
+            ctx.logger?.warn?.('dsh-better-sidebar: stored session header list failed; changes.ops answers the root session only')
+            ctx.logger?.warn?.(error)
           }
         }
-        if (events === undefined) return { events: [], lastSeq: Math.max(afterSeq, 0) }
-        const CHANGES_EVENTS_CAP = 4000
-        const filtered = events.filter(
-          event => (event.type === 'tool/call' || event.type === 'tool/result') && event.seq > afterSeq,
-        )
-        const window = filtered.length > CHANGES_EVENTS_CAP ? filtered.slice(filtered.length - CHANGES_EVENTS_CAP) : filtered
-        return { events: window, lastSeq: window.at(-1)?.seq ?? afterSeq }
-      }
-      // Subtree mode: every member answers from its live log first, the
-      // persisted log second. A CHILD that cannot be read is skipped
-      // silently — a corrupt child log must not take the whole lens down,
-      // and per-poll warn logging here would repeat every 2.5s tick; the
-      // root keeps the single-log failure behaviour (an empty window)
-      // because it is the session the client asked about.
-      const parts: SubtreeEventPart[] = []
-      let rootReadable = true
-      for (const id of subtreeIds) {
-        const isRoot = id === sessionId
-        let events: readonly SidebarSessionEvent[] | undefined = ctx.sessions.get(id)?.snapshotEvents()
-        if (events === undefined && persistence !== undefined) {
-          try {
-            // Same cache as the single-log path: each subtree member's cold
-            // read is validated (or TTL'd) independently, so a poll that
-            // touches N children pays at most N `stat` calls, never N parses.
-            events = (await readPersistedSessionCached(persistence, id)).events
-          } catch {
+        const subtreeIds = collectSubtreeIds(headers, sessionId)
+        // Epoch-ms cursors (a merged window's `lastSeq`) sit far above 1e12
+        // while a per-log seq counter never gets near it, so the threshold
+        // tells "this client is already on the merged time cursor" apart from
+        // a plain log position.
+        const TIME_SCALE_CURSOR = 1e12
+        if (subtreeIds.length === 1 && afterSeq <= TIME_SCALE_CURSOR) {
+          let events: readonly SidebarSessionEvent[] | undefined = ctx.sessions.get(sessionId)?.snapshotEvents()
+          if (events === undefined && persistence !== undefined) {
+            try {
+              // Cold read through the session cache: a finished session's
+              // persisted log parses once, then every poll is one `stat` (or a
+              // TTL hit). A live session never reaches this line — the in-memory
+              // snapshot above answers first.
+              events = (await readPersistedSessionCached(persistence, sessionId)).events
+            } catch {
+              // Cold read unavailable (session never persisted): an empty
+              // window is the honest answer, not a wire error.
+            }
+          }
+          if (events === undefined) return { events: [], lastSeq: Math.max(afterSeq, 0) }
+          const CHANGES_EVENTS_CAP = 4000
+          const filtered = events.filter(
+            event => (event.type === 'tool/call' || event.type === 'tool/result') && event.seq > afterSeq,
+          )
+          const window = filtered.length > CHANGES_EVENTS_CAP ? filtered.slice(filtered.length - CHANGES_EVENTS_CAP) : filtered
+          return { events: window, lastSeq: window.at(-1)?.seq ?? afterSeq }
+        }
+        // Subtree mode: every member answers from its live log first, the
+        // persisted log second. A CHILD that cannot be read is skipped
+        // silently — a corrupt child log must not take the whole lens down,
+        // and per-poll warn logging here would repeat every 2.5s tick; the
+        // root keeps the single-log failure behaviour (an empty window)
+        // because it is the session the client asked about.
+        const parts: SubtreeEventPart[] = []
+        let rootReadable = true
+        for (const id of subtreeIds) {
+          const isRoot = id === sessionId
+          let events: readonly SidebarSessionEvent[] | undefined = ctx.sessions.get(id)?.snapshotEvents()
+          if (events === undefined && persistence !== undefined) {
+            try {
+              // Same cache as the single-log path: each subtree member's cold
+              // read is validated (or TTL'd) independently, so a poll that
+              // touches N children pays at most N `stat` calls, never N parses.
+              events = (await readPersistedSessionCached(persistence, id)).events
+            } catch {
+              if (isRoot) rootReadable = false
+            }
+          }
+          if (events === undefined) {
             if (isRoot) rootReadable = false
+            continue
           }
+          parts.push({ id, isRoot, events })
         }
-        if (events === undefined) {
-          if (isRoot) rootReadable = false
-          continue
-        }
-        parts.push({ id, isRoot, events })
-      }
-      if (!rootReadable) return { events: [], lastSeq: Math.max(afterSeq, 0) }
-      const merged = mergeSubtreeEvents(parts, afterSeq)
-      return { events: merged.events, lastSeq: merged.lastSeq }
+        if (!rootReadable) return { events: [], lastSeq: Math.max(afterSeq, 0) }
+        const merged = mergeSubtreeEvents(parts, afterSeq)
+        return { events: merged.events, lastSeq: merged.lastSeq }
+      })
     },
     // Subagent live previews: one batch request per refresh; the route folds
     // the newest text/tool activity of every running child in the tree.
@@ -1550,7 +1601,11 @@ function buildApi(
       }
       const expectedRevision = typeof record?.expectedRevision === 'number' ? record.expectedRevision : undefined
       try {
-        return await settings.update(patch as Record<string, unknown>, expectedRevision)
+        const updated = await settings.update(patch as Record<string, unknown>, expectedRevision)
+        // A changed git-queue concurrency takes effect on the NEXT queued
+        // request — no restart, no reload.
+        applyGitQueueConfig(getSettings, ctx.logger)
+        return updated
       } catch (error) {
         if (error instanceof SettingsConflictError) {
           throw new SidebarError('settings-conflict', error.message, 409)
@@ -1962,6 +2017,9 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
       },
     }
     syncOpenToolsGate()
+    // The git queue reads its user concurrency from the same face — arm it as
+    // soon as settings exist so a mounted-and-then-changed setting still wins.
+    applyGitQueueConfig(() => settingsFace, ctx.logger)
     // A pre-0.1.7 release persisted these preferences through the file-backed
     // settings provider, which this release deleted. Import that section once.
     //

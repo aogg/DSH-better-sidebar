@@ -333,7 +333,19 @@ export function registerStartLinks(ctx: Context, service: BetterSidebarService, 
     }))
   }
 
-  const observer = new MutationObserver(sync)
+  // rAF 合并：documentElement 级 observer 在宿主流式输出期间一帧多批变异，
+  // 每批一次全页查询（`[data-slot] [data-phase]`）会把主线程打满；合成到
+  // 每帧最多一次。sync 自身的「锚点未变即 return」早退让稳态帧近乎零成本。
+  let frame: number | undefined
+  const scheduleSync = (): void => {
+    if (frame !== undefined) return
+    frame = requestAnimationFrame(() => {
+      frame = undefined
+      sync()
+    })
+  }
+
+  const observer = new MutationObserver(scheduleSync)
   observer.observe(doc.documentElement, {
     childList: true,
     subtree: true,
@@ -342,6 +354,7 @@ export function registerStartLinks(ctx: Context, service: BetterSidebarService, 
   })
   sync()
   return () => {
+    if (frame !== undefined) cancelAnimationFrame(frame)
     observer.disconnect()
     unmount()
   }

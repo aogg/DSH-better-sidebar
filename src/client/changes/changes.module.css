@@ -457,6 +457,19 @@
   accent-color: var(--dsw-alias-interactive-bg-hover-accent);
 }
 
+/* The git-queue concurrency select: same row as the follow switch, a compact
+   native select styled to the panel's font so it reads as a settings row
+   control rather than a bare form element. */
+.commitModelSelect {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-input, transparent);
+  border: 1px solid var(--dsw-alias-border-subtle, rgba(128, 128, 128, 0.35));
+  border-radius: 6px;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
 /* The searchable route box: the wrapper span the Menu renders around the
    input. Its default `.root` is `display: inline-flex`, which shrinks to the
    input's intrinsic width — overridden here so the box fills the panel. The

@@ -336,6 +336,10 @@ interface Slot {
   patchRunning: boolean
   /** Paths a notice named while a patch ran — folded into one trailing patch. */
   patchPending: Map<string, string> | undefined
+  /** `Date.now()` of the last full pull START — the min-interval anchor. */
+  lastFetchAt: number
+  /** The deferred re-pull a too-soon notice scheduled (min-interval edge). */
+  deferTimer: ReturnType<typeof setTimeout> | undefined
 }
 
 const slots = new Map<string, Slot>()
@@ -352,6 +356,7 @@ function slotOf(scope: SessionScope, worktree: string | undefined): Slot {
     listeners: new Set(),
     index: null, indexSource: null,
     patchRunning: false, patchPending: undefined,
+    lastFetchAt: 0, deferTimer: undefined,
   }
   // Hydrate BEFORE anything can render the slot: the cached snapshot (if any)
   // colors the first paint, and its `root` is the worktree identity the push
@@ -396,12 +401,36 @@ function notify(slot: Slot): void {
   for (const listener of slot.listeners) listener()
 }
 
+/**
+ * The smallest gap between two FULL pulls of one slot. The host's git watch
+ * emits notices at most every ~2 s, but bursts happen (a reconnect catch-up,
+ * a turn-settled calibration riding a notice, several consumers retaining at
+ * once) — each full pull is a ~5 git process batch, and while the SERVER
+ * queue now merges those, the client still pays the request round-trips and
+ * the answer-diff render. A pull that starts less than this after the last
+ * one is deferred to the interval edge; a COLD slot (no snapshot yet) and a
+ * running fetch (the pending flag) stay immediate — the interval only ever
+ * delays a REFRESH behind an answer the user is already looking at.
+ */
+const GIT_FETCH_MIN_INTERVAL_MS = 2_000
+
 /** Fetch one snapshot; a concurrent call just marks the slot dirty. */
 function fetchSlot(slot: Slot): void {
   if (slot.running) {
     slot.pending = true
     return
   }
+  const sinceLast = Date.now() - slot.lastFetchAt
+  if (slot.snapshot !== null && sinceLast < GIT_FETCH_MIN_INTERVAL_MS) {
+    if (slot.deferTimer === undefined) {
+      slot.deferTimer = setTimeout(() => {
+        slot.deferTimer = undefined
+        if (slot.visible > 0) fetchSlot(slot)
+      }, GIT_FETCH_MIN_INTERVAL_MS - sinceLast)
+    }
+    return
+  }
+  slot.lastFetchAt = Date.now()
   slot.running = true
   const generation = ++slot.generation
   const wasLoading = slot.loading
@@ -740,6 +769,13 @@ function release(slot: Slot): void {
     // at every step (the same guard the fetch path's callbacks run).
     slot.patchRunning = false
     slot.patchPending = undefined
+    // A min-interval-deferred pull dies with the last consumer too (its
+    // callback re-checks `visible`, but an unheld timer is still a live
+    // one the next retain would race with).
+    if (slot.deferTimer !== undefined) {
+      clearTimeout(slot.deferTimer)
+      slot.deferTimer = undefined
+    }
     // No consumer left: drop the snapshot so a later mount re-reads the
     // truth (via the storage re-hydration + calibration pull) instead of
     // coloring rows from a stale in-memory answer.
