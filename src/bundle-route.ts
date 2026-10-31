@@ -120,8 +120,16 @@ export function createBundleRouteHandler(
 }
 
 /** Register the /sidebar/bundle route (disposed with the fiber). */
-export function registerBundleRoute(ctx: Context, fence: (req: SidebarHttpRequest) => boolean): () => void {
-  return ctx.webServer.register({
+export function registerBundleRoute(
+  ctx: Context,
+  fence: (req: SidebarHttpRequest) => boolean,
+  // The webServer face to register through. Defaults to the context accessor;
+  // the boot-safe caller (index.ts `serviceReadyRegister`) passes the face
+  // from its inject scope, so registration cannot trip over a context whose
+  // accessor still throws.
+  webServer: Context['webServer'] = ctx.webServer,
+): () => void {
+  return webServer.register({
     kind: 'prefix',
     path: '/sidebar/bundle',
     handler: createBundleRouteHandler(fence),

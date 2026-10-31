@@ -20,6 +20,10 @@
 import type { Context, SidebarSessionEvent, SidebarSubagentsService } from './context-types.ts'
 import { foldWorkflowRuns, type WorkflowRunView } from './workflow-runs.ts'
 import { requireString } from './wire.ts'
+// Mount-time ownership must degrade, never throw: the mirror is built inside
+// `apply` (via buildApi), and an inactive-window fiber rejects even `ctx.effect`
+// — a throw there parks the whole plugin fiber (see boot-context.ts).
+import { safeEffect } from './boot-context.ts'
 
 /** The workflow-runs route of the sidebar API. */
 export interface SidebarWorkflowRoutes {
@@ -65,7 +69,7 @@ function createWorkflowEventMirror(ctx: Context): { entries(sessionId: string): 
       list.splice(0, list.length - MIRROR_MAX_ENTRIES)
     }
   })
-  ctx.effect(() => dispose, 'dsh-better-sidebar: workflow event mirror')
+  safeEffect(ctx, 'workflow event mirror', () => dispose)
   return { entries: (sessionId) => perSession.get(sessionId) ?? [] }
 }
 

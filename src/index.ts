@@ -98,6 +98,11 @@ import { homedir as osHomedir, hostname as osHostname, tmpdir as osTmpdir, userI
 import { scanScriptsByRules } from './commands-scan.ts'
 // 「执行历史」的纯折叠逻辑（框架自由；测试环境直接导入同一实现）。
 import { extractExecCommandRows } from './command-history-extract.ts'
+// Boot-window-safe effect / route-registration primitives（机制定论见
+// boot-context.ts 头注：apply 在任何窗口都不得抛错——cordis _reload 捕获
+// apply 抛错后强置 epoch=INACTIVE 且不回队 reload，fiber 永久停车，路由随
+// 卸载注销成 404）。
+import { safeAttach, safeEffect, safeInject, serviceReadyRegister, withTolerantEvents } from './boot-context.ts'
 
 export { Config }
 export type { SidebarConfig, ResolvedSidebarConfig }
@@ -1863,7 +1868,11 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // `agentOpenTools` (default off): nothing is injected until the user turns
   // the feature on; turning it off mid-session unregisters the tool.
   let openToolsDisposers: (() => void) | null = null
-  ctx.inject(['settings'], (sctx) => {
+  // Creating the inject child registers an effect on this plugin's fiber, so
+  // the call itself throws in an unload/restart window (cordis `effect()`
+  // rejects `state === 5`). A skipped arm degrades to schema-default
+  // preferences; the converged restart re-arms it (apply re-runs).
+  safeInject(ctx, ['settings'], (sctx) => {
     // The form is the plugin ROW, so the id is whatever mounted this package:
     // this bundle's patch uses `better-sidebar`, an aggregate bundle mounts
     // the same package under its own id. A row the loader cannot identify has
@@ -1880,16 +1889,13 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
     // not ACTIVE yet, where `ctx.effect` throws CordisError ("cannot create
     // effect on inactive context") and would abort the whole `apply`. The
     // policy only suppresses the duplicate native auto-form, so a skip
-    // degrades without touching the sidebar's own features — hence caught
-    // and warned, not rethrown.
-    try {
-      ctx.effect(
-        () => sctx.settings.configure({ auto: false }, ctx.fiber),
-        'dsh-better-sidebar: settings page policy',
-      )
-    } catch (error) {
-      ctx.logger?.warn?.('dsh-better-sidebar: settings page policy skipped (context not ready)', error)
-    }
+    // degrades without touching the sidebar's own features — hence
+    // safeEffect (degrade + warn), not a bare call.
+    safeEffect(
+      ctx,
+      'settings page policy',
+      () => sctx.settings.configure({ auto: false }, ctx.fiber),
+    )
     const viewOf = (): { value?: unknown; revision?: number } => {
       const descriptor = sctx.settings.describe({ redactSecrets: true }).find(candidate => candidate.ns === ns)
       return descriptor === undefined
@@ -1920,12 +1926,21 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
     const syncOpenToolsGate = (): void => {
       if (prefsOf().agentOpenTools === true) {
         if (openToolsDisposers === null) {
-          openToolsDisposers = registerOpenTool(
-            ctx,
-            agentOpenRegistry,
-            (sessionId) => sessionCwdOf(ctx, sessionId),
-            prefsOf,
-          )
+          // `registerOpenTool` goes through the host `tools` service, which
+          // owns its own effects — the same inactive-window exposure as every
+          // other registration. A throw leaves `openToolsDisposers` null so
+          // the next `get()` retriggers the gate (self-healing), and this
+          // callback must never be the place apply dies.
+          try {
+            openToolsDisposers = registerOpenTool(
+              ctx,
+              agentOpenRegistry,
+              (sessionId) => sessionCwdOf(ctx, sessionId),
+              prefsOf,
+            )
+          } catch (error) {
+            ctx.logger?.warn?.('dsh-better-sidebar: sidebar_open tool registration skipped (context not ready)', error)
+          }
         }
       } else if (openToolsDisposers !== null) {
         openToolsDisposers()
@@ -1968,7 +1983,7 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
       ctx.logger.warn('dsh-better-sidebar: legacy preference import was rejected')
       ctx.logger.warn(error)
     })
-  })
+  }, 'settings face arm')
 
   // ── JSON API ────────────────────────────────────────────────────────────
   // The live assistant stream buffer: DSH 0.1.5 publishes in-flight model
@@ -1976,14 +1991,19 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // durable `assistant/chunk` events 0.1.2 logged, so the side-chat
   // transcript and the inherited in-progress snapshot read them here. The
   // effect releases the listener on fiber disposal.
-  const assistantLive = createAssistantLiveBuffer(ctx)
-  ctx.effect(() => () => { assistantLive.dispose() }, 'dsh-better-sidebar: live assistant stream buffer')
+  // The live-buffer/hub constructions subscribe through a tolerant `on` (an
+  // inactive-window fiber rejects even `ctx.on`, and a throwing apply parks
+  // the fiber permanently — see boot-context.ts). A listener-less mount
+  // degrades that one generation; the converged restart re-subscribes.
+  const events = withTolerantEvents(ctx)
+  const assistantLive = createAssistantLiveBuffer(events)
+  safeAttach(ctx, 'live assistant stream buffer', () => () => { assistantLive.dispose() })
   // One archive task table per mount: the `archive.build` / `archive.status`
   // API methods write it, the GET /sidebar/archive route reads it. Teardown
   // kills a build still running and deletes the temp files it was holding —
   // an unmounted plugin must not leave orphan archives in the OS temp dir.
   const archiveTasks = createArchiveTasks()
-  ctx.effect(() => () => { archiveTasks.dispose() }, 'dsh-better-sidebar: archive task table')
+  safeAttach(ctx, 'archive task table', () => () => { archiveTasks.dispose() })
   // ── 「历史发送」持久仓 + 种子扫描/实时记录 ─────────────────────────────
   // 存储根每次操作前重查：Side 卡偏好 historyStoragePath（settings 服务在场
   // 时读 live 配置，支持 ~ 展开），空/读取失败回落默认根。路径变更（含首次
@@ -2001,8 +2021,8 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
     }
   }
   const historyStore = new PromptHistoryStore({ root: historyStorageRootPref, logger: ctx.logger })
-  const historyLive = createPromptHistoryLive(ctx, historyStore, { logger: ctx.logger })
-  ctx.effect(() => () => { historyLive.dispose() }, 'dsh-better-sidebar: prompt-history live recorder')
+  const historyLive = createPromptHistoryLive(events, historyStore, { logger: ctx.logger })
+  safeAttach(ctx, 'prompt-history live recorder', () => () => { historyLive.dispose() })
   const historyApi = buildPromptHistoryApi(ctx, { store: historyStore, live: historyLive })
   // The side-chat push hub is built BEFORE the api table (its ws upgrade
   // route is still registered further below): the sidechat.* routes hold it
@@ -2012,12 +2032,23 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // arms the threads channel's DATA mode: with rootIds reported, the hub
   // computes the same enumeration the `sidechat.threads` route answers and
   // pushes the diffed rows over the wire instead of a pull-me empty frame.
-  const sidechatPush: SidechatPushHub = createSidechatPushHub(ctx, {
+  const sidechatPush: SidechatPushHub = createSidechatPushHub(events, {
     threadsCensus: (rootIds) => sidechatThreadsCensus(ctx, rootIds),
   })
-  ctx.effect(() => () => { sidechatPush.dispose() }, 'dsh-better-sidebar: side-chat push hub')
-  const api = buildApi(ctx, resolved, () => settingsFace, assistantLive, archiveTasks, historyApi, sidechatPush)
-  ctx.effect(() => ctx.webServer.register({
+  safeAttach(ctx, 'side-chat push hub', () => () => { sidechatPush.dispose() })
+  // buildApi mounts the workflow event mirror, whose `session/event`
+  // subscription rides the tolerant `on` — the api table's per-request ctx
+  // reads delegate to the same context, only listener creation degrades.
+  const api = buildApi(events, resolved, () => settingsFace, assistantLive, archiveTasks, historyApi, sidechatPush)
+  // ── Route registration (boot-correct form) ──────────────────────────────
+  // Every route/upgrade below goes through `serviceReadyRegister`: direct
+  // `ctx.effect` registration while the service is resolvable (hot insert,
+  // tests, and the common boot where the static inject already resolved
+  // webServer), else `ctx.inject(['webServer'], …)` — the healthy
+  // bundles-plugin mount form — so the route still lands once the service
+  // activates. Neither step may throw: a throwing apply parks the fiber with
+  // every route of the previous generation already unregistered.
+  serviceReadyRegister(ctx, (webServer) => webServer.register({
     kind: 'prefix',
     path: '/sidebar/api',
     handler: async (req, res) => {
@@ -2059,7 +2090,7 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // tree. Bytes stream to a temp sibling and are renamed into place, so a
   // failed or oversized upload never leaves a partial file (see
   // fs-operations.ts for the containment and shape rules).
-  ctx.effect(() => ctx.webServer.register({
+  serviceReadyRegister(ctx, (webServer) => webServer.register({
     kind: 'exact',
     path: '/sidebar/upload',
     handler: async (req, res) => {
@@ -2097,7 +2128,7 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // The document IS the body: no JSON string-escaping, so the 1 MiB JSON
   // envelope no longer caps what an editor can write back. The encoding and
   // line-ending round-trip lives in writeWorkspaceText, unchanged.
-  ctx.effect(() => ctx.webServer.register({
+  serviceReadyRegister(ctx, (webServer) => webServer.register({
     kind: 'exact',
     path: '/sidebar/write',
     handler: async (req, res) => {
@@ -2166,7 +2197,7 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // Serves the client half's split bundles (lib/client-<name>.js) so the
   // heavy preview/terminal libraries load on first use, not at page start
   // (see bundle-route.ts / src/client/chunk-loader.ts).
-  ctx.effect(() => registerBundleRoute(ctx, fence), 'dsh-better-sidebar: /sidebar/bundle chunk route')
+  serviceReadyRegister(ctx, (webServer) => registerBundleRoute(ctx, fence, webServer), 'dsh-better-sidebar: /sidebar/bundle chunk route')
 
   // ── Archive routes (zip one selection, watch it build, download it) ─────
   // The file tree's "zip and download" action is a three-step flow: POST
@@ -2176,7 +2207,7 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // through `archive.status`; and GET /sidebar/archive STREAMS the finished
   // file once, with the RFC 5987 disposition. `archiveTasks` owns the
   // concurrency cap, the TTL, and deleting the temp file.
-  ctx.effect(() => ctx.webServer.register({
+  serviceReadyRegister(ctx, (webServer) => webServer.register({
     kind: 'exact',
     path: '/sidebar/archive',
     handler: async (req, res) => {
@@ -2201,7 +2232,7 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   }), 'dsh-better-sidebar: /sidebar/archive route')
 
   // ── Media route (images for the editor) ─────────────────────────────────
-  ctx.effect(() => ctx.webServer.register({
+  serviceReadyRegister(ctx, (webServer) => webServer.register({
     kind: 'prefix',
     path: '/sidebar/file',
     handler: async (req, res) => {
@@ -2269,7 +2300,7 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // boundary, this header is defense-in-depth so even a top-level load of
   // the URL (e.g. a popup opened by a previewed page) stays in an opaque
   // origin with no same-origin access to the GUI.
-  ctx.effect(() => ctx.webServer.register({
+  serviceReadyRegister(ctx, (webServer) => webServer.register({
     kind: 'prefix',
     path: '/sidebar/html',
     handler: async (req, res) => {
@@ -2328,7 +2359,7 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // replay when it attaches. The client mirrors each request into an
   // editor / folder-window / browser tab open.
   const agentOpenWss = new WebSocketServer({ noServer: true })
-  ctx.effect(() => ctx.webServer.registerUpgrade({
+  serviceReadyRegister(ctx, (webServer) => webServer.registerUpgrade({
     path: '/sidebar/ws/agent-opens',
     handler: (req, socket, head) => {
       if (!fence(req)) {
@@ -2367,8 +2398,11 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
     ctx.logger.warn(`dsh-better-sidebar: ${message}`)
     if (error !== undefined) ctx.logger.warn(error)
   })
-  ctx.effect(() => () => { gitPush.dispose() }, 'dsh-better-sidebar: git push hub')
-  ctx.effect(() => ctx.webServer.registerUpgrade({
+  // The hub holds real fs watchers, so safeAttach (not a bare effect): a
+  // failed ownership registration releases the hub immediately instead of
+  // leaking watches; the converged restart re-creates it.
+  safeAttach(ctx, 'git push hub', () => () => { gitPush.dispose() })
+  serviceReadyRegister(ctx, (webServer) => webServer.registerUpgrade({
     path: '/sidebar/ws/git',
     handler: (req, socket, head) => {
       if (!fence(req)) {
@@ -2414,13 +2448,14 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
     readArchive: (id, sessionId) => archiveTasks.snapshot(id, sessionId),
   })
   // Registry sinks (both registered before any socket can attach, so no
-  // settle can slip between the hub and its sources).
-  const stopTransferPush = onTransferUpdate((status) => { fsJobsPush.pushTransfer(status) })
-  ctx.effect(() => () => { stopTransferPush() }, 'dsh-better-sidebar: transfer push sink')
-  const stopArchivePush = archiveTasks.onSettle((event) => { fsJobsPush.pushArchive(event) })
-  ctx.effect(() => () => { stopArchivePush() }, 'dsh-better-sidebar: archive push sink')
-  ctx.effect(() => () => { fsJobsPush.dispose() }, 'dsh-better-sidebar: fs-jobs push hub')
-  ctx.effect(() => ctx.webServer.registerUpgrade({
+  // settle can slip between the hub and its sources). safeAttach with the
+  // attach INSIDE: the disposer exists only after the sink is bound, and a
+  // failed ownership registration releases the sink instead of leaking it
+  // into the module-level transfer registry.
+  safeAttach(ctx, 'transfer push sink', () => onTransferUpdate((status) => { fsJobsPush.pushTransfer(status) }))
+  safeAttach(ctx, 'archive push sink', () => archiveTasks.onSettle((event) => { fsJobsPush.pushArchive(event) }))
+  safeAttach(ctx, 'fs-jobs push hub', () => () => { fsJobsPush.dispose() })
+  serviceReadyRegister(ctx, (webServer) => webServer.registerUpgrade({
     path: '/sidebar/ws/fs-jobs',
     handler: (req, socket, head) => {
       if (!fence(req)) {
@@ -2443,7 +2478,7 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // (`sidechatPush` itself is built next to the api table above — the
   // sidechat routes hold it and poke notifyThreads() on thread-set changes.)
   const sidechatWss = new WebSocketServer({ noServer: true })
-  ctx.effect(() => ctx.webServer.registerUpgrade({
+  serviceReadyRegister(ctx, (webServer) => webServer.registerUpgrade({
     path: '/sidebar/ws/sidechat',
     handler: (req, socket, head) => {
       if (!fence(req)) {
@@ -2490,28 +2525,32 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
     const answer = await (api['session.cwd'] as ApiMethod)({ sessionId, fresh: true })
     return answer as { sessionId: string; cwd: string; root: string; parent: string | null }
   }
-  const sessionPush = createSessionPushHub(ctx, {
+  const sessionPush = createSessionPushHub(events, {
     resolvePhase: resolveSessionPhase,
     resolveCwd: resolveSessionCwd,
   })
-  ctx.effect(() => () => { sessionPush.dispose() }, 'dsh-better-sidebar: session push hub')
+  safeAttach(ctx, 'session push hub', () => () => { sessionPush.dispose() })
   // The prompt-history recorder was built BEFORE this hub (the api table needs
   // it), so the "new records" callback is attached here via a sink
   // registration instead of a constructor argument — the same order problem
-  // the settings face solves with getSettings. The disposer unbinds the sink
-  // so a disposed hub never receives late pushes.
-  ctx.effect(
+  // the settings face solves with getSettings. safeAttach with the attach
+  // inside: the disposer exists only after the sink is bound; a failed
+  // ownership registration releases the sink instead of leaving a detached
+  // listener on a hub generation that is about to be rebuilt.
+  safeAttach(
+    ctx,
+    'prompt-history push sink',
     () => historyLive.onRecords((sessionId, records) => { sessionPush.notifyHistory(sessionId, records) }),
-    'dsh-better-sidebar: prompt-history push sink',
   )
   // Same order problem, second sink: the seed scan's START/FINISH broadcast
   // (`history-seed` frames) — the tab's seeding strip and its one-shot
   // completion refetch ride this instead of polling `history.list`.
-  ctx.effect(
+  safeAttach(
+    ctx,
+    'prompt-history seed-state sink',
     () => historyLive.onSeed((projectRoot, seeding) => { sessionPush.notifyHistorySeed(projectRoot, seeding) }),
-    'dsh-better-sidebar: prompt-history seed-state sink',
   )
-  ctx.effect(() => ctx.webServer.registerUpgrade({
+  serviceReadyRegister(ctx, (webServer) => webServer.registerUpgrade({
     path: '/sidebar/ws/session',
     handler: (req, socket, head) => {
       if (!fence(req)) {
@@ -2547,7 +2586,7 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
     sidechatPush,
   })
   const feedWss = new WebSocketServer({ noServer: true })
-  ctx.effect(() => ctx.webServer.registerUpgrade({
+  serviceReadyRegister(ctx, (webServer) => webServer.registerUpgrade({
     path: '/sidebar/ws/feed',
     handler: (req, socket, head) => {
       if (!fence(req)) {
@@ -2560,7 +2599,10 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
     },
   }), 'dsh-better-sidebar: multiplexed feed WebSocket')
 
-  ctx.effect(() => () => {
+  // Final teardown, same invariant as every other effect: a failed
+  // ownership registration (inactive window) releases everything inline
+  // instead of leaking sockets; the converged restart rebuilds them.
+  safeAttach(ctx, 'teardown', () => () => {
     openToolsDisposers?.()
     agentOpenRegistry.dispose()
     agentOpenWss.close()
@@ -2569,7 +2611,7 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
     sidechatWss.close()
     sessionWss.close()
     feedWss.close()
-  }, 'dsh-better-sidebar: teardown')
+  })
 }
 
 /**
