@@ -49,8 +49,15 @@
  *   removed.
  * - the MutationObserver, every portal root and the style tag are cleaned up
  *   by the returned disposer (ctx.effect — HMR / plugin deactivation).
+ * - a render-time crash inside the portal content (a registry descriptor
+ *   throwing in title/icon, a locale edge) is contained by a LOCAL boundary
+ *   that un-mounts to nothing AND removes the hide-rule: the stock entry
+ *   list comes back, so the start page can never go BLANK — a blank page
+ *   (hidden stock list + crashed portal) is the exact "start page stopped
+ *   showing" face the restart-window activation race produced, and this
+ *   boundary is the rendering-side twin of the boot-safe apply contract.
  */
-import { createElement, useEffect, useReducer } from 'react'
+import { Component, createElement, useEffect, useReducer, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ShortcutKeys } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Context } from '../../context-types.ts'
@@ -256,6 +263,30 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
 }
 
 /**
+ * The portal's local crash boundary: render errors in the blocks unmount the
+ * portal content to NOTHING and call `onCrash`, which removes the hide-rule
+ * so the HOST's own entry list returns — degraded to the stock guide, never a
+ * blank start page. (No error strip here on purpose: the guide is decorative
+ * surface inside the host's pane; the stock list IS the graceful face.)
+ */
+class GuideBlocksBoundary extends Component<{ onCrash: (error: unknown) => void; children?: ReactNode }, { crashed: boolean }> {
+  state = { crashed: false }
+
+  static getDerivedStateFromError(): { crashed: boolean } {
+    return { crashed: true }
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo): void {
+    console.error('[dsh-better-sidebar] guide blocks render error — falling back to the stock guide:', error, info.componentStack)
+    this.props.onCrash(error)
+  }
+
+  render(): ReactNode {
+    return this.state.crashed ? null : this.props.children
+  }
+}
+
+/**
  * The injected hide-rule — the ONLY CSS this module adds. It hides the host's
  * own entry CELLS (each carries the guide-entry slot wrapper) while leaving
  * the compass hero (`> span[aria-hidden]`) and this module's own portal host
@@ -352,7 +383,11 @@ export function registerGuideBlocks(ctx: Context, service: BetterSidebarService)
       host.style.setProperty('container-type', 'inline-size')
       rootElement.appendChild(host)
       const root = createRoot(host)
-      root.render(createElement(GuideBlocks, { ctx, service }))
+      // The boundary's crash path REMOVES the hide-rule (the stock entry list
+      // returns) — a crashing blocks render must never leave the start page
+      // with the stock list hidden and the replacement gone (blank page).
+      root.render(createElement(GuideBlocksBoundary, { onCrash: () => removeStyle() },
+        createElement(GuideBlocks, { ctx, service })))
       portals.set(rootElement, root)
     }
   }
@@ -360,10 +395,19 @@ export function registerGuideBlocks(ctx: Context, service: BetterSidebarService)
   // rAF 合并：宿主流式输出把 documentElement 的变异按批抛来（一帧多批），
   // 每批一次全页查询会把主线程打满。合成到每帧最多一次 sync；延迟的一帧
   // 对「装饰性入口」无感。卸载时取消未触发的帧，不留悬空回调。
+  // 回退：rAF 不可用的环境（嵌入式壳/jsdom 测试环境）退 setTimeout(0)——
+  // 帧合并没有了，但 sync 的收敛正确性必须保留（缺这个回退时 observer
+  // 驱动的卸载/重建会以 ReferenceError 静默失效）。
   let frame: number | undefined
+  const scheduleFrame = (task: () => void): number =>
+    typeof requestAnimationFrame === 'function' ? requestAnimationFrame(task) : (setTimeout(task, 0) as unknown as number)
+  const cancelScheduled = (handle: number): void => {
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle)
+    else clearTimeout(handle)
+  }
   const scheduleSync = (): void => {
     if (frame !== undefined) return
-    frame = requestAnimationFrame(() => {
+    frame = scheduleFrame(() => {
       frame = undefined
       sync()
     })
@@ -376,7 +420,7 @@ export function registerGuideBlocks(ctx: Context, service: BetterSidebarService)
   })
   sync()
   return () => {
-    if (frame !== undefined) cancelAnimationFrame(frame)
+    if (frame !== undefined) cancelScheduled(frame)
     observer.disconnect()
     unmountAll()
     removeStyle()

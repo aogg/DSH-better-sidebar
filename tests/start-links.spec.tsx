@@ -94,9 +94,17 @@ const service = (): { fake: BetterSidebarService; openTab: ReturnType<typeof vi.
   return { fake: { openTab } as unknown as BetterSidebarService, openTab }
 }
 
-/** MutationObserver 回调跑在微任务里：一个宏任务把「变更 → 同步 → 渲染」冲完。 */
+/**
+ * MutationObserver 回调跑在微任务里；性能 pass 之后 sync 再被 rAF 合并推到
+ * 下一动画帧——先冲微任务、再推进一帧、末尾一个宏任务兜底 setTimeout 回退
+ * （无 rAF 的环境），把「变更 → 同步 → 渲染」冲完（strip-add-button.spec 的
+ * flushDebounce 同款两步）。
+ */
 async function flush(): Promise<void> {
   await act(async () => {
+    if (typeof requestAnimationFrame === 'function') {
+      await new Promise<void>(resolve => { requestAnimationFrame(() => { resolve() }) })
+    }
     await new Promise(resolve => { setTimeout(resolve, 0) })
   })
 }

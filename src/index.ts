@@ -74,7 +74,7 @@ import { streamFileToResponse } from './file-stream.ts'
 import { readPersistedSession } from './session-store.ts'
 import { listSessionHeadersCached, readPersistedSessionCached } from './session-cache.ts'
 import { throttleChangesOps } from './changes-throttle.ts'
-import { configureGitQueue, GIT_QUEUE_MAX_CONCURRENT_LIMIT } from './git-queue.ts'
+import { configureGitQueue } from './git-queue.ts'
 import { collectSubtreeIds, mergeSubtreeEvents, type SubtreeEventPart } from './changes-subtree.ts'
 import { BlockAssembler, createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import {

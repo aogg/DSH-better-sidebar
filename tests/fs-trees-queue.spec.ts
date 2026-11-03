@@ -31,7 +31,7 @@ describe('runFsTreesBatch (the 2-in-flight gate)', () => {
   it('starts exactly two tasks at once and queues the rest', async () => {
     const gates = [deferred<string>(), deferred<string>(), deferred<string>(), deferred<string>()]
     const settled: string[] = []
-    const promises = gates.map((gate, index) =>
+    const promises = gates.map(gate =>
       runFsTreesBatch(() => gate.promise).then(value => { settled.push(value); return value }))
     // Two on the wire, two waiting.
     expect(fsTreesQueueStateForTests()).toEqual({ inFlight: 2, queued: 2 })

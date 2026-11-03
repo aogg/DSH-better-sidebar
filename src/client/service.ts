@@ -997,10 +997,30 @@ export function createBetterSidebarService(store: SidebarStore): BetterSidebarSe
     store.clearUnread(type, sessionId)
   }
 
+  /**
+   * The duplicate-id face shared by all three registers: RETIRE the stale
+   * registration instead of throwing. A throw here is how a restart-window
+   * race killed the whole client activation: the previous generation's fiber
+   * disposes asynchronously (cordis `inertia`), so a reload that re-runs
+   * `registerBuiltins` while the old descriptors are still in the maps used
+   * to throw `already registered` — apply died, cordis parked the fiber at
+   * epoch INACTIVE, and the sidebar (plus the start page blocks) never came
+   * back until a full DSH restart. Retiring is safe instead: the OLD
+   * disposer is identity-checked (`map.get(id) === descriptor`), so when the
+   * stale fiber's cleanup finally runs it deletes nothing; the NEW
+   * registration owns the id from here on. A genuine same-generation
+   * duplicate (an external plugin claiming a taken id) also lands here —
+   * warned loudly, last writer wins — which beats a thrown error the caller
+   * turns into a parked fiber.
+   */
+  const retireStale = <T>(map: Map<string, T>, id: string, what: string): void => {
+    if (!map.has(id)) return
+    console.warn(`[dsh-better-sidebar] ${what} "${id}" re-registered — the stale registration is retired (restart window or duplicate id)`)
+    map.delete(id)
+  }
+
   const registerTab = (descriptor: TabDescriptor): (() => void) => {
-    if (tabs.has(descriptor.id)) {
-      throw new Error(`[dsh-better-sidebar] tab type "${descriptor.id}" already registered`)
-    }
+    retireStale(tabs, descriptor.id, 'tab type')
     tabs.set(descriptor.id, descriptor)
     notify()
     return () => {
@@ -1012,9 +1032,7 @@ export function createBetterSidebarService(store: SidebarStore): BetterSidebarSe
   }
 
   const registerFileViewer = (descriptor: FileViewerDescriptor): (() => void) => {
-    if (viewers.has(descriptor.id)) {
-      throw new Error(`[dsh-better-sidebar] file viewer "${descriptor.id}" already registered`)
-    }
+    retireStale(viewers, descriptor.id, 'file viewer')
     viewers.set(descriptor.id, descriptor)
     notify()
     return () => {
@@ -1031,9 +1049,7 @@ export function createBetterSidebarService(store: SidebarStore): BetterSidebarSe
   const getTab = (id: string): TabDescriptor | undefined => tabs.get(id)
 
   const registerFileIcon = (descriptor: FileIconDescriptor): (() => void) => {
-    if (fileIcons.has(descriptor.id)) {
-      throw new Error(`[dsh-better-sidebar] file icons "${descriptor.id}" already registered`)
-    }
+    retireStale(fileIcons, descriptor.id, 'file icons')
     fileIcons.set(descriptor.id, descriptor)
     notify()
     return () => {

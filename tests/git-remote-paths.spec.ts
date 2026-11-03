@@ -107,7 +107,7 @@ function installRemoteGit(nativeRoot: string, overrides?: {
       if (command[0] === 'log') return handleOf('')
       // The mutating / read-through commands succeed silently (their argv is
       // what the assertions come for; `show` carries commitDiff's operand).
-      if (['add', 'reset', 'checkout', 'show'].includes(command[0])) return handleOf('')
+      if (['add', 'reset', 'checkout', 'show'].includes(command[0] ?? '')) return handleOf('')
       if (command[0] === 'worktree') {
         // Pin the plain-porcelain path: a `-z`-incapable git rejects the
         // first attempt, exactly like `git-spawn.spec.ts` fakes it.

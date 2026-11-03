@@ -19,7 +19,7 @@
  * `resolveGitDirs` takes the main-checkout branch).
  */
 import { EventEmitter } from 'node:events'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 
 /** Every fake watcher the mock created, in creation order. */
 const watchers: Array<{ path: string; recursive: boolean; events: EventEmitter; close: ReturnType<typeof vi.fn> }> = []
@@ -61,7 +61,11 @@ class FakeSocket {
 }
 
 let cwd = '/repo'
-let warn: ReturnType<typeof vi.fn>
+// Typed as the exact GitWatchWarn face (not bare ReturnType<typeof vi.fn>):
+// vitest 4's untyped vi.fn() answers Mock<Procedure | Constructable>, which
+// is not assignable to the hub's (message, error?) parameter — tsc noEmit
+// failed on exactly that since the 4.x upgrade.
+let warn: Mock<(message: string, error?: unknown) => void>
 
 beforeEach(() => {
   watchers.length = 0

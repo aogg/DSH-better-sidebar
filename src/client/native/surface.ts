@@ -97,6 +97,31 @@ function controllerOf(ctx: Context): NativeController | undefined {
 }
 
 /**
+ * The session LIST feed, read defensively. `sessions` sits in the inject
+ * list, but cordis resolves an INJECTED service to `undefined` while its
+ * provider fiber is not in the active state (`ReflectService._getImpl`:
+ * `if (strict && impl.fiber.state !== 2) return`) — exactly the
+ * unload/restart window a converging DSH boot produces, and the window where
+ * a reload re-runs `apply`. The bare `ctx.sessions.list.subscribe(...)` this
+ * module used to run at creation threw `TypeError` from inside
+ * `createNativeSurface` in that window, which (pre-boot-context) threw the
+ * whole `apply` and parked the client fiber — the activation race behind the
+ * "start page blocks live, sidebar never mounts" field report. Every
+ * `ctx.sessions.list` read in this module goes through here: a missing face
+ * degrades to "no list feed" (the pending queue still replays on the
+ * mounted-seat feed and on the next open), never to a crash.
+ * @param ctx - the client context.
+ * @returns the list feed, or undefined while the service is mid-reload.
+ */
+function sessionListOf(ctx: Context): Context['sessions']['list'] | undefined {
+  try {
+    return ctx.sessions?.list
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * The on-screen-session feed, as anything outside this module should read it.
  *
  * The session-list snapshot carries NO current-session field in any DSH
@@ -125,9 +150,12 @@ export function mountedSessions(ctx: Context): MountedSessions {
     },
     subscribe: (listener) => {
       const mounted = controllerOf(ctx)?.mounted
-      return typeof mounted?.subscribe === 'function'
-        ? mounted.subscribe(listener)
-        : ctx.sessions.list.subscribe(listener)
+      if (typeof mounted?.subscribe === 'function') return mounted.subscribe(listener)
+      // The list-feed fallback reads defensively too (see sessionListOf): the
+      // sessions service can be mid-reload at any CALL, not only at boot.
+      const list = sessionListOf(ctx)
+      if (list === undefined) return () => {}
+      return list.subscribe(listener)
     },
   }
 }
@@ -238,7 +266,7 @@ export function createNativeSurface(ctx: Context, records: NativeTabRecords): Na
     if (sessionId !== undefined) return records.has(sessionId, tabId) ? sessionId : undefined
     const mounted = mountedSessionId(ctx)
     if (mounted !== undefined && records.has(mounted, tabId)) return mounted
-    const byId = ctx.sessions.list.getSnapshot().byId ?? {}
+    const byId = sessionListOf(ctx)?.getSnapshot()?.byId ?? {}
     let found: string | undefined
     for (const candidate of Object.keys(byId)) {
       if (!records.has(candidate, tabId)) continue
@@ -277,7 +305,8 @@ export function createNativeSurface(ctx: Context, records: NativeTabRecords): Na
    */
   const evictGoneSessions = (): void => {
     try {
-      const live = new Set(Object.keys(ctx.sessions.list.getSnapshot().byId ?? {}))
+      const list = sessionListOf(ctx)
+      const live = new Set(Object.keys((list?.getSnapshot()?.byId ?? {}) as Record<string, unknown>))
       const mounted = mountedSessionId(ctx)
       if (mounted !== undefined) live.add(mounted)
       records.retain(live)
@@ -299,7 +328,11 @@ export function createNativeSurface(ctx: Context, records: NativeTabRecords): Na
     flushPending()
     evictGoneSessions()
   }
-  const unsubscribeList = ctx.sessions.list.subscribe(onListChange)
+  // The list subscription is the surface's own creation-time pulse: it must
+  // not be able to throw out of `createNativeSurface` (the apply path), so
+  // the mid-reload window degrades to "no list feed" and the mounted-seat
+  // feed / the next open still flush the queue.
+  const unsubscribeList = sessionListOf(ctx)?.subscribe(onListChange) ?? (() => {})
   evictGoneSessions()
   return {
     openTab({ sessionId, kind, params, revealIfOpened, preferNewPane, dedupeKey }) {

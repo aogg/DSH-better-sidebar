@@ -336,10 +336,18 @@ export function registerStartLinks(ctx: Context, service: BetterSidebarService, 
   // rAF 合并：documentElement 级 observer 在宿主流式输出期间一帧多批变异，
   // 每批一次全页查询（`[data-slot] [data-phase]`）会把主线程打满；合成到
   // 每帧最多一次。sync 自身的「锚点未变即 return」早退让稳态帧近乎零成本。
+  // 回退：rAF 不可用的环境（嵌入式壳/jsdom 测试环境）退 setTimeout(0)——
+  // 帧合并没有了，但 sync 的收敛正确性必须保留（与 guide-blocks 同款）。
   let frame: number | undefined
+  const scheduleFrame = (task: () => void): number =>
+    typeof requestAnimationFrame === 'function' ? requestAnimationFrame(task) : (setTimeout(task, 0) as unknown as number)
+  const cancelScheduled = (handle: number): void => {
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle)
+    else clearTimeout(handle)
+  }
   const scheduleSync = (): void => {
     if (frame !== undefined) return
-    frame = requestAnimationFrame(() => {
+    frame = scheduleFrame(() => {
       frame = undefined
       sync()
     })
@@ -354,7 +362,7 @@ export function registerStartLinks(ctx: Context, service: BetterSidebarService, 
   })
   sync()
   return () => {
-    if (frame !== undefined) cancelAnimationFrame(frame)
+    if (frame !== undefined) cancelScheduled(frame)
     observer.disconnect()
     unmount()
   }

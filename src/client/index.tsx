@@ -37,6 +37,7 @@ import { attachFeedRelease } from './feed-release.ts'
 import { registerWorkspaceLinkMenu } from './workspace-link-menu.ts'
 import { registerWorkspaceFocus } from './workspace-focus-dom.ts'
 import { api } from './api.ts'
+import { safeCall, safeEffect, safeProvide } from './boot-context.ts'
 import { LOCALE_NS, attachLocale, attachBetterLocale, zh, en } from './locales.ts'
 import { loadChunk } from './chunk-loader.ts'
 import css from './sidebar.module.css'
@@ -70,17 +71,57 @@ export const inject = ['slots', 'sessions', 'locale', 'modules', 'connection', '
  * @param ctx - the client cordis context (slots, sessions).
  */
 export function apply(ctx: Context): void {
+  // A failure anywhere in the client lifecycle must never take the app down
+  // silently: log with the plugin prefix and pin a visible diagnostic strip
+  // to the page so a blank panel is never the only symptom. This strip is
+  // the last-resort reporter (no CSS module is reachable from here), so its
+  // colors go through skin token chains with the previous hexes as the
+  // chain tails — worst case (no skin tokens on the page) it renders
+  // byte-identical to the old hardcoded bar, and any `--dsw-alias-*` skin
+  // re-themes it (guide §12: no hardcoded colors).
+  // One strip per phase: while a strip for this phase is still on screen, a
+  // repeat report (the `ctx.inject` retry pulse re-firing the same failing
+  // registration) rewrites its text instead of stacking another strip.
+  // Defined FIRST: every boot-safe registration below reports through it.
+  const failureBars = new Map<string, HTMLDivElement>()
+  const fail = (phase: string, error: unknown): void => {
+    console.error(`[dsh-better-sidebar] ${phase} error:`, error)
+    try {
+      const known = failureBars.get(phase)
+      const bar = known !== undefined && known.isConnected ? known : document.createElement('div')
+      bar.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483000;max-width:70vw;padding:8px 12px;'
+        + 'font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;'
+        + 'color:var(--dsw-alias-state-error-primary,#f2a1a1);'
+        + 'background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-base,#1b1b22));'
+        + 'border:1px solid var(--dsw-alias-state-error-primary,#f2a1a1);border-radius:8px;white-space:pre-wrap'
+      bar.textContent = `[dsh-better-sidebar] ${phase} error: ${error instanceof Error ? error.message : String(error)}`
+      if (bar !== known) {
+        document.body.appendChild(bar)
+        failureBars.set(phase, bar)
+      }
+    } catch {
+      // Nothing left to report with.
+    }
+  }
+  // BOOT-SAFE APPLY CONTRACT (the client twin of the server's 3663344 fix):
+  // cordis parks a fiber whose apply threw (epoch = INACTIVE, the reload is
+  // never requeued), and effects registered BEFORE the throwing statement
+  // stay mounted — the exact "start page blocks live, sidebar never mounts"
+  // split the restart-window race produced. So EVERY registration below goes
+  // through the boot-context primitives (boot-context.ts): a failure degrades
+  // THAT feature through `fail` and the activation completes, letting a
+  // converged restart re-attempt everything.
   // The sidebar follows the DSH i18n system: attach the locale service so
   // the module-level t()/isZh() resolve the Host-backed language preference
   // (and switch live — the Sidebar root subscribes to it), and register the
   // plugin's dictionaries into the shared locale registry. The disposers
   // run on fiber disposal, so re-activation (HMR) re-registers cleanly.
-  attachLocale(ctx.locale)
-  ctx.effect(() => {
+  safeCall('locale attach', () => attachLocale(ctx.locale), fail, () => {})
+  safeEffect(ctx, 'dsh-better-sidebar: dictionaries', () => {
     const offZh = ctx.locale.register(LOCALE_NS, 'zh', zh)
     const offEn = ctx.locale.register(LOCALE_NS, 'en', en)
     return () => { offZh(); offEn() }
-  }, 'dsh-better-sidebar: dictionaries')
+  }, fail)
 
   // Opt-in third-language support through @huanlin/dsh-plugin-better-locale.
   // When that plugin is installed, it publishes `ctx.betterLocale` (the
@@ -99,7 +140,7 @@ export function apply(ctx: Context): void {
   // activation (when a persisted override exists) and on every override
   // switch — and re-check ctx.get on each bump, attaching + registering
   // the ja dict once the store becomes available.
-  ctx.effect(() => {
+  safeEffect(ctx, 'dsh-better-sidebar: better-locale lazy integration', () => {
     let dispose: (() => void) | undefined
     // Guards the async chunk registration below: a sync() re-run (or fiber
     // disposal) that lands while the chunk is still in flight must render
@@ -144,38 +185,7 @@ export function apply(ctx: Context): void {
       dispose?.()
       attachBetterLocale(undefined)
     }
-  }, 'dsh-better-sidebar: better-locale lazy integration')
-  // A failure anywhere in the client lifecycle must never take the app down
-  // silently: log with the plugin prefix and pin a visible diagnostic strip
-  // to the page so a blank panel is never the only symptom. This strip is
-  // the last-resort reporter (no CSS module is reachable from here), so its
-  // colors go through skin token chains with the previous hexes as the
-  // chain tails — worst case (no skin tokens on the page) it renders
-  // byte-identical to the old hardcoded bar, and any `--dsw-alias-*` skin
-  // re-themes it (guide §12: no hardcoded colors).
-  // One strip per phase: while a strip for this phase is still on screen, a
-  // repeat report (the `ctx.inject` retry pulse re-firing the same failing
-  // registration) rewrites its text instead of stacking another strip.
-  const failureBars = new Map<string, HTMLDivElement>()
-  const fail = (phase: string, error: unknown): void => {
-    console.error(`[dsh-better-sidebar] ${phase} error:`, error)
-    try {
-      const known = failureBars.get(phase)
-      const bar = known !== undefined && known.isConnected ? known : document.createElement('div')
-      bar.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483000;max-width:70vw;padding:8px 12px;'
-        + 'font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;'
-        + 'color:var(--dsw-alias-state-error-primary,#f2a1a1);'
-        + 'background:var(--dsw-alias-bg-layer-3,var(--dsw-alias-bg-base,#1b1b22));'
-        + 'border:1px solid var(--dsw-alias-state-error-primary,#f2a1a1);border-radius:8px;white-space:pre-wrap'
-      bar.textContent = `[dsh-better-sidebar] ${phase} error: ${error instanceof Error ? error.message : String(error)}`
-      if (bar !== known) {
-        document.body.appendChild(bar)
-        failureBars.set(phase, bar)
-      }
-    } catch {
-      // Nothing left to report with.
-    }
-  }
+  }, fail)
   // One store instance per activation: production code creates it only here,
   // then hands it to the mounted panel and closes over it in the slot
   // registrations (the official createXXXStore() factory rule — no
@@ -186,29 +196,40 @@ export function apply(ctx: Context): void {
   // Published before the panel mounts so consumers injecting 'betterSidebar'
   // are ready by the time the sidebar renders.
   const service = createBetterSidebarService(sidebarStore)
-  ctx.provide('betterSidebar', service)
+  // Restart-window race: the PREVIOUS generation's async unload can still
+  // hold the service name while this apply runs — cordis throws `service
+  // "betterSidebar" has been registered at <…>` and a bare throw would park
+  // the fiber with everything unregistered. safeProvide skips only the
+  // publish; the stale registration dies with its own fiber and the converged
+  // restart re-publishes.
+  safeProvide(ctx, 'betterSidebar service publish', () => ctx.provide('betterSidebar', service), fail)
   // The native right-Sidebar surface: the plugin's content is registered as
   // DSH tab types (one per descriptor) and every open routes there, so the
   // right column belongs to the host and only the bottom workbench stays
   // plugin-owned. Both halves live for this fiber's lifetime.
   const nativeRecords = createNativeTabRecords()
-  const nativeSurface = createNativeSurface(ctx, nativeRecords)
+  const nativeSurface = safeCall('native surface construction', () => createNativeSurface(ctx, nativeRecords), fail, () => {
+    // A controller-less surface (controllerOf finds no host service on an
+    // empty ctx) queues every open as pending and answers the rest with
+    // "not native" — degraded, not dead.
+    return createNativeSurface({} as Context, nativeRecords)
+  })
   service.setSurface(nativeSurface)
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: native right-Sidebar registrations',
     () => registerNativeSurface({
       ctx, store: sidebarStore, service, records: nativeRecords,
       reportFailure: (phase, error) => { fail(`native ${phase}`, error) },
     }),
-    'dsh-better-sidebar: native right-Sidebar registrations',
+    fail,
   )
   // The HOST tab strip's chips compressed: dockkit's chips overflow the column
   // and its scroll-the-active-chip-into-view effect then hides the other tabs
   // whenever a right-side chip (the changes page) activates. Shrinking the
   // chips lets the row fit without scrolling; the patch is static CSS scoped
   // to the host's own data-dockkit-* attributes (see strip-compression.ts).
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: native strip compression',
     () => registerStripCompression(ctx),
-    'dsh-better-sidebar: native strip compression',
+    fail,
   )
   // The HOST strip's「+」stand-in: while the hero start page (the host's guide
   // kind) occupies a pane, the host's canAddTab keeps the + OUT of the DOM —
@@ -216,9 +237,9 @@ export function apply(ctx: Context): void {
   // look-alike stand-in whenever the pane holds ≥1 tab and no host +, and
   // clicks through the same host face the native button uses (see
   // strip-add-button.ts).
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: native strip add button stand-in',
     () => registerStripAddButton(ctx),
-    'dsh-better-sidebar: native strip add button stand-in',
+    fail,
   )
   // The HOST strip's plain-wheel → horizontal scroll: the tab row ships
   // `overflow-x: auto` with its scrollbar hidden, so once the adaptive-width
@@ -228,15 +249,15 @@ export function apply(ctx: Context): void {
   // document translates plain wheel deltas into scrollLeft — guarded to
   // `[data-dockkit-strip-tabs]` rows that actually overflow, modifier keys
   // untouched (see strip-wheel.ts).
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: native strip wheel scroll',
     () => registerStripWheel(ctx),
-    'dsh-better-sidebar: native strip wheel scroll',
+    fail,
   )
   // The bottom workbench's expand/collapse button in DSH's session header
   // (the header's corner seat belongs to the native sidebar's own control).
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: bottom-workbench toggle',
     () => registerBottomToggle(ctx, sidebarStore),
-    'dsh-better-sidebar: bottom-workbench toggle',
+    fail,
   )
   // The hero (start page) quick-entry row + its built-in settings page: a
   // MutationObserver over the host's conversation slot phase marker portals
@@ -246,9 +267,9 @@ export function apply(ctx: Context): void {
   // "Side card" section — the start page's settings page IS the surface (the
   // user asked for the shell's card to go). Observer + portal cleaned up by
   // the effect disposer.
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: hero start links',
     () => registerStartLinks(ctx, service, sidebarStore),
-    'dsh-better-sidebar: hero start links',
+    fail,
   )
   // The HOST guide start page as grouped blocks: CSS cannot re-group the
   // host's flat entry list, so the plugin renders its OWN structure instead —
@@ -263,26 +284,26 @@ export function apply(ctx: Context): void {
   // harmlessly (duplicates at worst, never a broken page). Observer, portals
   // and the style tag are cleaned up by the effect disposer (see
   // guide-blocks.tsx).
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: host guide grouped blocks',
     () => registerGuideBlocks(ctx, service),
-    'dsh-better-sidebar: host guide grouped blocks',
+    fail,
   )
   // The paste-progress card (文件树黏贴): one top-right body-level portal for
   // the whole page, driven by the transfer-client store — the tree only
   // STARTS jobs (transfer-client), the card's rendering lives here so exactly
   // ONE card exists no matter how many trees are mounted.
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: paste transfer toast',
     () => registerTransferToast(),
-    'dsh-better-sidebar: paste transfer toast',
+    fail,
   )
   // 会话切走延时释放: after the active session changes, a timer (default 30s,
   // 0 = off, project-overridable) suspends the OLD session's push
   // subscriptions on the shared feed socket; switching back inside the
   // window cancels it, switching back after re-subscribes (seed snapshots
   // restore the data). One controller per activation, over the one store.
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: feed subscription release timer',
     () => attachFeedRelease(sidebarStore),
-    'dsh-better-sidebar: feed subscription release timer',
+    fail,
   )
   // 工作区行「更多」菜单的「独立工作区」一级项 + 自绘子菜单：核心的工作区
   // 菜单是硬编码数组（rename/delete），没有工作区级菜单 slot，故走 DOM 注入
@@ -291,23 +312,23 @@ export function apply(ctx: Context): void {
   // 独立工作区组」（组数据走侧边栏 prefs 的 pluginSettings.workspaceGroups，
   // 见 workspace-groups.ts）。核心改模板/行键时静默降级为原菜单（见
   // workspace-link-menu.ts）。
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: standalone workspace menu',
     () => registerWorkspaceLinkMenu(ctx, sidebarStore),
-    'dsh-better-sidebar: standalone workspace menu',
+    fail,
   )
   // 单工作区/组专注模式（URL 带 ?ws=<id> 或 ?ws=g:<groupId> 时）：把左侧
   // 工作区树过滤成只剩专注范围（工作区头/会话行/展开按钮三层），树上方注入
   // 专注横幅（组 scope 显示组名与数量；清参数就地恢复）。未带参数零启动零
   // 影响（见 workspace-focus-dom.ts）。
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: workspace focus mode',
     () => registerWorkspaceFocus(ctx),
-    'dsh-better-sidebar: workspace focus mode',
+    fail,
   )
   // The right sidebar's open-width ratio: applies the configured width once per
   // host expansion (a hidden → tracked transition) and writes the dragged width
   // back (debounced) through the shared prefs writer. Every probe failure is a
   // silent degrade (see rightbar-width.ts).
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: rightbar open width sync',
     () => {
       const writer = createPrefsWriter(api, next => { sidebarStore.setPrefs(next) })
       const sync = createRightbarWidthSync({
@@ -320,39 +341,41 @@ export function apply(ctx: Context): void {
         writer.dispose()
       }
     },
-    'dsh-better-sidebar: rightbar open width sync',
+    fail,
   )
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: native right-Sidebar surface',
     () => () => { nativeSurface.dispose(); service.setSurface(undefined) },
-    'dsh-better-sidebar: native right-Sidebar surface',
+    fail,
   )
   // Register the plugin's own built-in tabs and viewers through the same
   // service (eating our own dogfood). The disposer unregisters them on
   // fiber disposal (HMR-safe).
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: register built-in tabs and viewers',
     () => registerBuiltins(ctx, service),
-    'dsh-better-sidebar: register built-in tabs and viewers',
+    fail,
   )
   // dsh-ssh-workspace（远程 SSH 工作区插件，**不一定安装**）的集成：网关
   // 探测其 status 路由（404/网络错 = 优雅降级，零痕迹），available 后才
   // 注册「远程工作区」状态页 tab（开始页胶囊由 start-links 引的组件自管
   // 显隐）。disposer 反注册 + 销毁网关（HMR 安全）。全部逻辑封装在
   // ssh-workspace/ 文件夹内（工厂 + Null-object；见 ssh-workspace/index.ts）。
-  ctx.effect(
+  safeEffect(ctx, 'dsh-better-sidebar: ssh-workspace integration',
     () => registerSshWorkspaceSupport(ctx, service),
-    'dsh-better-sidebar: ssh-workspace integration',
+    fail,
   )
   try {
     // rc.8+ exposes the client module system as the `ctx.modules` service;
     // the chunk loader needs it to resolve its externals, so inject it
-    // before anything can load a lazy chunk.
-    setChunkModuleSystem(ctx.modules)
+    // before anything can load a lazy chunk. A failed wiring degrades to
+    // the chunk-bundle global fallback (chunk-loader's own lookup chain) —
+    // the panel still mounts.
+    safeCall('chunk module system', () => setChunkModuleSystem(ctx.modules), fail, () => {})
     // Fresh chunk state for this activation: drop per-test fixtures and
     // revalidate loaded chunk scripts against the bundle route's ETags —
     // unchanged chunks keep their resolved exports (no re-inject /
     // re-execute on HMR), changed ones are dropped for a clean re-fetch.
-    void revalidateChunksOnReactivate()
-    ctx.effect(() => {
+    safeCall('chunk revalidation', () => revalidateChunksOnReactivate(), fail, () => Promise.resolve())
+    safeEffect(ctx, 'dsh-better-sidebar: sidebar mount', () => {
       let disposed = false
       let root: Root | undefined
       let host: HTMLDivElement | undefined
@@ -485,9 +508,9 @@ export function apply(ctx: Context): void {
         offRemote?.()
         unmount()
       }
-    }, 'dsh-better-sidebar: sidebar mount')
+    }, fail)
 
-    ctx.effect(
+    safeEffect(ctx, 'dsh-better-sidebar: link interception',
       () => {
         try {
           // External links are taken over ONLY when a registered tab type
@@ -534,7 +557,7 @@ export function apply(ctx: Context): void {
           return () => {}
         }
       },
-      'dsh-better-sidebar: link interception',
+      fail,
     )
 
     // The IME guard: composition keys (candidate arrows, confirm, cancel)
@@ -545,7 +568,7 @@ export function apply(ctx: Context): void {
     // before React or any native listener sees the event. Registered as
     // early as possible so no other capture-phase listener can win the
     // ordering race.
-    ctx.effect(
+    safeEffect(ctx, 'dsh-better-sidebar: IME composition guard',
       () => {
         try {
           return registerImeGuard()
@@ -554,7 +577,7 @@ export function apply(ctx: Context): void {
           return () => {}
         }
       },
-      'dsh-better-sidebar: IME composition guard',
+      fail,
     )
   } catch (error) {
     fail('load', error)

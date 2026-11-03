@@ -47,11 +47,24 @@ describe('BetterSidebar service', () => {
     expect(service.getTab('test:tab')).toBeUndefined()
   })
 
-  it('registerTab throws on duplicate id', () => {
+  it('registerTab retires a stale duplicate instead of throwing (restart-window safe)', () => {
+    // The old throw turned a reload race (previous fiber's async unload still
+    // holds the id) into a parked fiber — apply died, nothing came back until
+    // a full DSH restart. The register now warns and replaces; the identity
+    // check keeps the STALE disposer inert.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const store = createSidebarStore()
     const service = createBetterSidebarService(store)
-    service.registerTab({ id: 'dup', title: 'A', component: () => null })
-    expect(() => service.registerTab({ id: 'dup', title: 'B', component: () => null })).toThrow()
+    const stale = service.registerTab({ id: 'dup', title: 'A', component: () => null })
+    const fresh = service.registerTab({ id: 'dup', title: 'B', component: () => null })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('re-registered'))
+    // The stale disposer must NOT remove the fresh registration…
+    stale()
+    expect(service.getTabs().map(t => t.id)).toContain('dup')
+    // …and the fresh disposer still owns the id.
+    fresh()
+    expect(service.getTabs().map(t => t.id)).not.toContain('dup')
+    warn.mockRestore()
   })
 
   it('registerFileViewer adds and dispose removes', () => {
@@ -982,11 +995,24 @@ describe('independent CR follow-up fixes', () => {
     expect(SIDEBAR_SERVICE_VERSION).toMatch(/^\d+\.\d+\.\d+/)
   })
 
-  it('registerFileViewer throws on duplicate id', () => {
+  it('registerFileViewer retires a stale duplicate instead of throwing (restart-window safe)', () => {
+    // The old throw turned a reload race (previous fiber's async unload still
+    // holds the id) into a parked fiber — apply died, nothing came back until
+    // a full DSH restart. The register now warns and replaces; the identity
+    // check keeps the STALE disposer inert.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const store = createSidebarStore()
     const service = createBetterSidebarService(store)
-    service.registerFileViewer({ id: 'csv', exts: ['csv'], fetchStrategy: 'custom', component: () => null })
-    expect(() => service.registerFileViewer({ id: 'csv', exts: ['csv'], fetchStrategy: 'custom', component: () => null })).toThrow(/already registered/)
+    const stale = service.registerFileViewer({ id: 'csv', exts: ['csv'], fetchStrategy: 'custom', component: () => null })
+    const fresh = service.registerFileViewer({ id: 'csv', exts: ['csv'], fetchStrategy: 'custom', component: () => null })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('re-registered'))
+    // The stale disposer must NOT remove the fresh registration…
+    stale()
+    expect(service.getFileViewers().map(v => v.id)).toContain('csv')
+    // …and the fresh disposer still owns the id.
+    fresh()
+    expect(service.getFileViewers().map(v => v.id)).not.toContain('csv')
+    warn.mockRestore()
   })
 })
 

@@ -51,10 +51,23 @@ describe('file icon registration API', () => {
     expect(service.matchFileIcon('/w/a.csv')).toBeUndefined()
   })
 
-  it('registerFileIcon throws on duplicate id', () => {
+  it('registerFileIcon retires a stale duplicate instead of throwing (restart-window safe)', () => {
+    // The old throw turned a reload race (previous fiber's async unload still
+    // holds the id) into a parked fiber — apply died, nothing came back until
+    // a full DSH restart. The register now warns and replaces; the identity
+    // check keeps the STALE disposer inert.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const service = createBetterSidebarService(createSidebarStore())
-    service.registerFileIcon({ id: 'dup', exts: [], icon: marker })
-    expect(() => service.registerFileIcon({ id: 'dup', exts: [], icon: marker })).toThrow()
+    const stale = service.registerFileIcon({ id: 'dup', exts: [], icon: marker })
+    const fresh = service.registerFileIcon({ id: 'dup', exts: [], icon: marker })
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('re-registered'))
+    // The stale disposer must NOT remove the fresh registration…
+    stale()
+    expect(service.getFileIcons().map(i => i.id)).toContain('dup')
+    // …and the fresh disposer still owns the id.
+    fresh()
+    expect(service.getFileIcons().map(i => i.id)).not.toContain('dup')
+    warn.mockRestore()
   })
 
   it('matchFileIcon matches by extension (case-insensitive), specifics only', () => {

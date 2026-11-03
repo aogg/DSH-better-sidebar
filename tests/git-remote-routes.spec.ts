@@ -25,7 +25,7 @@
  * Mounting follows `fs-read-page.spec.ts`'s FakeContext precedent; no real
  * spawn, no real network.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { apply } from '../src/index.ts'
 import { installSubprocessResolver } from '../src/git.ts'
 import type { SidebarWebRoute } from '../src/context-types.ts'
