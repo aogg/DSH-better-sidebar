@@ -810,9 +810,6 @@ export const nl: Record<string, string> = {
   commandsPage: 'Opdrachten',
   guideDescCommands: 'Configureer opdrachten en scripts; een klik voert ze uit in een nieuw tabblad',
   // guide 起始页分块标题（native/guide-blocks.tsx）。
-  guideBlockWorkspace: 'Werkruimte',
-  guideBlockSession: 'Sessies & taken',
-  guideBlockMore: 'Plugins & instellingen',
   commandsNewCommand: 'Nieuwe opdracht',
   commandsNewRule: 'Nieuwe scriptregel',
   commandsRefreshScripts: 'Scripts vernieuwen',

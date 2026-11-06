@@ -810,9 +810,6 @@ export const id: Record<string, string> = {
   commandsPage: 'Perintah',
   guideDescCommands: 'Konfigurasikan perintah dan skrip; klik untuk menjalankannya di tab baru',
   // guide 起始页分块标题（native/guide-blocks.tsx）。
-  guideBlockWorkspace: 'Ruang kerja',
-  guideBlockSession: 'Sesi & tugas',
-  guideBlockMore: 'Plugin & pengaturan',
   commandsNewCommand: 'Perintah baru',
   commandsNewRule: 'Aturan skrip baru',
   commandsRefreshScripts: 'Segarkan skrip',

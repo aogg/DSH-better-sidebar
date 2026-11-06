@@ -798,9 +798,6 @@ export const de: Record<string, string> = {
   commandsPage: 'Befehle',
   guideDescCommands: 'Befehle und Skripte konfigurieren; per Klick in neuem Tab ausführen',
   // guide 起始页分块标题（native/guide-blocks.tsx）。
-  guideBlockWorkspace: 'Arbeitsbereich',
-  guideBlockSession: 'Sitzung & Aufgaben',
-  guideBlockMore: 'Plugins & Einstellungen',
   commandsNewCommand: 'Neuer Befehl',
   commandsNewRule: 'Neue Skriptregel',
   commandsRefreshScripts: 'Skripte aktualisieren',

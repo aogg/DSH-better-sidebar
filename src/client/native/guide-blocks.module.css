@@ -13,6 +13,11 @@
  * （444px 起三轨，3 块正好占满不需跨行）；tile 是放大版入口按钮（46px 高、
  * 20px 图标、13px 标签），块内为纵向列表行（一行一个、占满块宽），间隔刻度
  * 6/8/12。hover/focus 态用插件的交互令牌（写法对齐 sidebar/start-links.module.css）。
+ *
+ * 组间拖动（手机桌面按住拖动语义）：整 tile 可拾起，`.tileDragging` 是拾起
+ * 后的半透明态，`.blockDropTarget` 是拖动中指针命中组的落点高亮（虚线描边
+ * + 交互底色令牌）。`touch-action: pan-y` 保留触摸纵向滚动手势——手势被
+ * 浏览器接管时以 pointercancel 收场，中断的拖动无损（回原组，无任何写入）。
  */
 
 .container {
@@ -107,4 +112,22 @@
    推到列表行行尾，标签过长省略时也不挤压键帽。 */
 .tileKeys {
   margin-left: auto;
+}
+
+/* 组间拖动：拾起后的半透明态（tile 本体不动，视觉浮起靠降不透明度）。 */
+.tileDragging {
+  opacity: 0.45;
+}
+
+/* 拖动中指针命中的落点组：虚线描边 + 交互底色（全部令牌，零字面量）。 */
+.blockDropTarget {
+  outline: 2px dashed var(--dsw-alias-border-l4);
+  outline-offset: -2px;
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+/* 触摸侧保留纵向滚动手势：手势被浏览器接管时以 pointercancel 收场，
+   中断的拖动无损（回原组）。鼠标拖动不受影响。 */
+.tile {
+  touch-action: pan-y;
 }

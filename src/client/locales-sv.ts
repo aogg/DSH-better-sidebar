@@ -795,9 +795,6 @@ export const sv: Record<string, string> = {
   commandsPage: 'Kommandon',
   guideDescCommands: 'Konfigurera kommandon och skript; ett klick kör dem i en ny flik',
   // guide 起始页分块标题（native/guide-blocks.tsx）。
-  guideBlockWorkspace: 'Arbetsyta',
-  guideBlockSession: 'Sessioner & uppgifter',
-  guideBlockMore: 'Plugin & inställningar',
   commandsNewCommand: 'Nytt kommando',
   commandsNewRule: 'Ny skriptregel',
   commandsRefreshScripts: 'Uppdatera skript',

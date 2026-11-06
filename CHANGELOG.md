@@ -2,6 +2,15 @@
 
 > 本文档收录 dsh-better-sidebar 的完整发布历史（最新版摘要见 [README](README.md)；同步发布于 [GitHub Releases](https://github.com/omdsh-dev/DSH-better-sidebar/releases)）。
 
+### v0.28.37
+
+- 🗂️ **guide 起始页分组重构**（`src/client/native/guide-blocks.tsx` + 新纯逻辑模块 `src/client/native/guide-groups.ts`）：参考手机 app 桌面的分组方式重新设计分组，组名全部起新名字、locale 全部新键名——旧「工作区 / 会话与任务 / 插件与配置」三块口径废除，改为**固定四组**：`quickstart`「常用」（Quick start：files / search / 合成 terminal，高频入口置顶，手机桌面 dock 语义）、`workbench`「工坊」（Workbench：git 变更 / 任务 / 命令，干活的主题组）、`atlas`「万象」（Atlas：侧边对话 / 历史 / 网页 / 设置，浏览与辅助主题组）、`overflow`「更多」（Overflow：**插件不认识的入口一律收进这里**——未知 kind、外部插件注册的 tab 类型、未归入任何已知组的入口，组永远排最后，手机桌面「更多」文件夹的兜底位）。组内 tile 保持 guide order 升序；组为空自动整组收起不渲染（既有契约保持）。
+- 🤝 **组间拖动迁移**：pointer 事件实现手机桌面的按住拖动交互（整 tile 可拖，桌面鼠标同样可用）——按住 260ms 拾起（触摸长按语义）或鼠标移动超 8px 即时拾起，拖动中 tile 半透明、指针命中的组虚线高亮（落点预览），松手落组（落组以**松手位置**命中的组为准）。拖拽中断（pointercancel、触摸手势被浏览器滚回接管、松手在任何组之外）一律无损回原组、零写入；拾起过的一次手势吞掉紧随其后的 click（落组绝不误开入口），吞吃窗口自然过期不残留。拖拽纯前端实现，与 boot 容错契约兼容：渲染异常仍由 GuideBlocksBoundary 兜底退回宿主原生列表，拖拽逻辑不引入新的 apply 失败面。
+- 💾 **持久化走 pluginSettings**（v0.28.35 workspaceGroups 同款通道）：数据形态 `pluginSettings.guideGroups`（`{ assignments: { kind: 组id } }`，只记偏离默认布局的显式迁移；落回默认组即删除显式条目保持存储最小）。读写走既有 `api.settingsGet` / `api.settingsUpdate` 串行写队列（每次写先读最新文档、在其 `pluginSettings` 子树上合并再 patch，与设置页 / workspaceGroups 共享 last-write-wins 路由）；挂载异步读一次，坏值按段丢弃、整体兜底默认布局（未知 kind 默认落「更多」）；写失败只记 console.error、界面按本地乐观草稿继续，下一次落组从新读开始。刷新 / 重启后归属保持；跨浏览器跟随宿主存储。
+- 🌐 **国际化**：新增 locale key（`guideGroupQuickstart`/`guideGroupWorkbench`/`guideGroupAtlas`/`guideGroupOverflow` 共 4 键）覆盖 locales.ts 的 zh/en，其余语言走 zh/en 回退链；**旧键处置**：`guideBlockWorkspace` / `guideBlockSession` / `guideBlockMore` 随旧三块口径废除，zh/en 与全部 20 个 locales-*.ts 第三语言字典同步删除（locales.spec 的 unknown-key 检查约束第三语言不得携带 zh 没有的键）。
+- 🧪 测试：新增 `tests/guide-groups.spec.ts`（固定组清单与顺序、已知 kind 默认归属全表、未知 kind 兜底「更多」、持久化数据容错解析逐段兜底、迁移纯变换的不可变/幂等/落回默认组删条目、空迁移表判定），共 13 例；`tests/guide-blocks.spec.tsx` 扩展（四组渲染与成员集合、持久化归属读取与非法值/整体坏值兜底、settingsGet 失败静默默认布局、空组折叠、鼠标拖动落组全程含拖动态/落点高亮/松手撤下、落点组外无损+吞点击、pointercancel 中断无损、触摸拾起前移动让位滚动/长按拾起落组、写失败只记 error 界面按本地草稿继续、会话内连续落组不丢结果、刷新重挂读回保持、既有回退契约回归），共 17 例。
+- **版本**：`SIDEBAR_SERVICE_VERSION` 与 package.json / dsh.plugin.json 一起升到 **0.28.37**。
+
 ### v0.28.36
 
 - 🧾 **「命令」页新增「执行历史」tab**（`src/client/CommandHistoryView.tsx`，页内双 tab 的第二个；规划稿 docs/plans/2026-10-31-command-exec-history-tab.md）：收集**本次会话**（当前 sessionId 的会话日志）里执行过的命令类工具调用（bash/pwsh/exec_command/write_stdin 与 `terminal_*` 前缀，识别口径复用 process-activity.ts 的 `activityOf`），按时间新→旧平铺。每行带状态徽标（运行中 / ✓ / exit N）、时间、工具名、描述（有则优先）、命令首行（等宽）、workdir（相对 cwd 短显示）、耗时与后台徽标；行点击展开详情：完整命令（pre-wrap 滚动块 + 复制）、workdir、env 键值 chips（**仅当调用参数里带 env 才有**——宿主日志不逐条记录 env，没有就明示「宿主日志未记录该命令的环境变量」）、结果文本块（截断打标；运行中的行显示「运行中」）。

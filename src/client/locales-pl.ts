@@ -814,9 +814,6 @@ export const pl: Record<string, string> = {
   commandsPage: 'Polecenia',
   guideDescCommands: 'Konfiguruj polecenia i skrypty; kliknięcie uruchamia je w nowej karcie',
   // guide 起始页分块标题（native/guide-blocks.tsx）。
-  guideBlockWorkspace: 'Obszar roboczy',
-  guideBlockSession: 'Sesje i zadania',
-  guideBlockMore: 'Wtyczki i ustawienia',
   commandsNewCommand: 'Nowe polecenie',
   commandsNewRule: 'Nowa reguła skryptów',
   commandsRefreshScripts: 'Odśwież skrypty',

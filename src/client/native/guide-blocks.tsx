@@ -16,19 +16,31 @@
  * disabled in the side-card settings, a `hidden` type, or an external
  * plugin's registration appears/disappears here in step).
  *
- * Block layout (each block is one section with a title row and its own grid):
- * - `workspace`: the files / search / git pages (the workspace-facing doors);
- * - `session & tasks`: the HOST-owned terminal (the plugin registry has no
- *   terminal descriptor — the host owns the right-Sidebar `terminal` kind
- *   outright, so the tile is synthesized: `t('startNewTerminal')` +
- *   `terminalTabIcon` + `terminalShortcutKeys(ctx)`, clicking through the
- *   same `openStartLink('terminal', …)` mounted-gated path as the hero row)
- *   plus the subagent / side chat / history pages;
- * - `plugins & settings`: the settings page plus EVERY other kind — external
- *   plugins' kinds (e.g. `dsh-context`) and any builtin not in the first two
- *   groups. Known kinds click through `openStartLink` (the hero row's exact
- *   open paths); unknown/external kinds click `service.openTab({ type })`.
- *   An empty block renders nothing (the whole section is dropped).
+ * Block layout (each block is one section with a title row and its own grid),
+ * following the phone home screen's grouping semantics — a pinned high-frequency
+ * group, themed groups, and an overflow folder catching EVERY entry the plugin
+ * does not know (unknown kinds, external plugins' tab types, anything not
+ * assigned elsewhere):
+ * - `quickstart`「常用」: the files / search doors plus the synthesized
+ *   terminal tile;
+ * - `workbench`「工坊」: git changes, tasks, commands;
+ * - `atlas`「万象」: side chat, history, webview pages, settings;
+ * - `overflow`「更多」: every kind outside {@link GUIDE_GROUP_DEFAULTS} —
+ *   external plugins' kinds (e.g. `dsh-context`) and any builtin the defaults
+ *   do not name. Known kinds click through `openStartLink` (the hero row's
+ *   exact open paths); unknown/external kinds click `service.openTab({ type })`.
+ *   An empty group renders nothing (the whole section is dropped).
+ *
+ * Drag-to-reassign (the phone home screen's press-and-drag): pointer events on
+ * the whole tile — press-and-hold (or move past a small threshold with the
+ * mouse) picks the tile up, moving highlights the group under the pointer, and
+ * releasing lands the tile in the highlighted group; the landing is persisted
+ * through `pluginSettings.guideGroups` (see guide-groups.ts) so it survives
+ * refreshes and restarts. An interrupted drag (pointercancel, release outside
+ * every group, or the browser taking the gesture back for scrolling) is a
+ * no-op — the tile never left its group, so nothing to undo. A drag that has
+ * picked up swallows exactly the click that follows its release, so landing a
+ * tile never also opens it.
  *
  * Contract boundaries:
  * - only the host's published `data-*` hooks are consumed
@@ -57,12 +69,23 @@
  *   showing" face the restart-window activation race produced, and this
  *   boundary is the rendering-side twin of the boot-safe apply contract.
  */
-import { Component, createElement, useEffect, useReducer, type ErrorInfo, type ReactNode } from 'react'
+import { Component, createElement, useEffect, useRef, useState, useReducer, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { ShortcutKeys } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Context } from '../../context-types.ts'
 import { terminalTabIcon } from '../builtins/tab-icons.tsx'
-import { t } from '../locales.ts'
+import { t, type CopyKey } from '../locales.ts'
+import { api } from '../api.ts'
+import {
+  GUIDE_GROUP_ORDER,
+  GUIDE_GROUPS_DEFAULT,
+  GUIDE_GROUPS_SETTING_KEY,
+  guideAssignKind,
+  guideGroupOf,
+  parseGuideGroups,
+  type GuideGroupId,
+  type GuideGroupsState,
+} from './guide-groups.ts'
 import type { BetterSidebarService, TabDescriptor } from '../service.ts'
 import { openStartLink, terminalShortcutKeys } from '../sidebar/start-links.tsx'
 import css from './guide-blocks.module.css'
@@ -75,12 +98,6 @@ const FILES_KIND = 'files'
 
 /** The host-owned terminal kind: never a plugin descriptor, always synthesized. */
 const TERMINAL_KIND = 'terminal'
-
-/** Kinds grouped into the「工作区」block. */
-const WORKSPACE_KINDS: ReadonlySet<string> = new Set([FILES_KIND, 'search', 'git'])
-
-/** Registry kinds grouped into the「会话与任务」block (terminal joins synthetically). */
-const SESSION_KINDS: ReadonlySet<string> = new Set(['subagent', 'sidechat', 'history'])
 
 /**
  * A registry kind's hero-row entry (`start-links.tsx` openStartLink). Keys are
@@ -204,49 +221,245 @@ function terminalTile(ctx: Context, service: BetterSidebarService): GuideTile {
   }
 }
 
-/** One block's render shape (`name` anchors `data-dsh-guide-block`). */
+/** One group's render shape (`id` anchors `data-dsh-guide-block`). */
 interface GuideBlock {
-  name: 'workspace' | 'session' | 'more'
+  id: GuideGroupId
   title: string
   tiles: GuideTile[]
 }
 
+/** The group title copy per group id (new keys — the old block titles are gone). */
+const GROUP_TITLE_KEY: Record<GuideGroupId, CopyKey> = {
+  quickstart: 'guideGroupQuickstart',
+  workbench: 'guideGroupWorkbench',
+  atlas: 'guideGroupAtlas',
+  overflow: 'guideGroupOverflow',
+}
+
+/** The settings wire face this module reads (a subset of the plugin api). */
+interface SettingsView {
+  value?: unknown
+}
+
+/** Extract the persisted assignment state from a settings view (fault-tolerant). */
+function persistedGuideGroups(view: SettingsView | undefined): GuideGroupsState {
+  const pluginSettings = (view?.value as { pluginSettings?: Record<string, unknown> } | undefined)?.pluginSettings
+  return parseGuideGroups(pluginSettings?.[GUIDE_GROUPS_SETTING_KEY])
+}
+
 /**
- * The blocks themselves (portal content): workspace / session & tasks /
- * plugins & settings, each a titled section with its own tile grid. The
- * registry is re-read on every render, and the component subscribes to both
- * the registry (register/dispose) and the state/pref store (the side-card
- * enable switches) so the blocks keep mirroring the stock guide's membership.
+ * Serialized write queue for drag landings (the plugin-settings.ts recipe):
+ * every write re-reads the document, merges `guideGroups` into the CURRENT
+ * `pluginSettings` subtree, and patches through the revision-free route —
+ * other writers (settings page, workspace groups) share the same
+ * last-write-wins seam. A failed write is logged and the UI keeps its local
+ * optimistic draft (the next landing re-reads fresh). Never awaited by the
+ * caller: a drag lands instantly in the DOM, persistence chases it.
+ */
+let persistQueue: Promise<void> = Promise.resolve()
+function persistGuideGroups(next: GuideGroupsState): void {
+  persistQueue = persistQueue.then(async () => {
+    const view = await api.settingsGet()
+    const pluginSettings: Record<string, unknown> = {
+      ...(view?.value as { pluginSettings?: Record<string, unknown> } | undefined)?.pluginSettings,
+    }
+    pluginSettings[GUIDE_GROUPS_SETTING_KEY] = { assignments: { ...next.assignments } }
+    await api.settingsUpdate({ pluginSettings })
+  }).catch((error: unknown) => {
+    console.error('[dsh-better-sidebar] guide groups write failed — keeping the local draft', error)
+  })
+}
+
+/** Press-and-hold pickup duration (the phone home screen's press semantics). */
+const PICKUP_HOLD_MS = 260
+
+/** Mouse-move pickup threshold in px (a desktop drag picks up without waiting). */
+const PICKUP_MOVE_PX = 8
+
+/** An in-flight drag gesture (identity of the pointer that started it). */
+interface DragSession {
+  kind: string
+  pointerId: number
+  pointerType: string
+  startX: number
+  startY: number
+  /** The press-and-hold timer (cleared on pickup, release or cancel). */
+  holdTimer: number
+  /** Whether the tile has been picked up (drag visuals + click swallow). */
+  picked: boolean
+}
+
+/**
+ * The blocks themselves (portal content): quickstart / workbench / atlas /
+ * overflow, each a titled section with its own tile grid. The registry is
+ * re-read on every render, and the component subscribes to both the registry
+ * (register/dispose) and the state/pref store (the side-card enable switches)
+ * so the blocks keep mirroring the stock guide's membership. The persisted
+ * assignment state lands asynchronously after mount (default layout first —
+ * the start page never waits on settings); a drag landing updates it
+ * optimistically and queues the persistence write.
  */
 function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
   const { ctx, service } = props
   const [, bump] = useReducer((count: number) => count + 1, 0)
+  const [groups, setGroups] = useState<GuideGroupsState>(GUIDE_GROUPS_DEFAULT)
+  const [draggingKind, setDraggingKind] = useState<string | undefined>()
+  const [dropTarget, setDropTarget] = useState<GuideGroupId | undefined>()
+  const sessionRef = useRef<DragSession | undefined>(undefined)
+  /** Mirror of the latest groups state — a drag session outlives renders, so
+   *  its landing must compute from the CURRENT assignments, not the closure. */
+  const groupsRef = useRef(groups)
+  groupsRef.current = groups
+  /** Drag pick-ups swallow the click that follows release until this instant. */
+  const swallowClickUntilRef = useRef(0)
+  const releaseListenersRef = useRef<(() => void) | undefined>(undefined)
+
   useEffect(() => {
     const offRegistry = service.subscribe(bump)
     const offPrefs = service.subscribeState(bump)
     return () => { offRegistry(); offPrefs() }
   }, [service, bump])
 
+  // The persisted assignment state: read once after mount; any failure (route
+  // rejected, malformed blob) silently keeps the default layout — the start
+  // page must never wait on settings, let alone break on them.
+  useEffect(() => {
+    let alive = true
+    api.settingsGet()
+      .then((view) => { if (alive) setGroups(persistedGuideGroups(view)) })
+      .catch(() => { /* 缺省布局 */ })
+    return () => { alive = false }
+  }, [])
+  // Unmount with a session still open (HMR, the crash boundary path): drop
+  // the document-level listeners so the gesture cannot outlive the portal.
+  useEffect(() => () => { releaseListenersRef.current?.() }, [])
+
+  const landTile = (kind: string, group: GuideGroupId): void => {
+    const next = guideAssignKind(groupsRef.current, kind, group)
+    if (next === groupsRef.current) return
+    setGroups(next)
+    groupsRef.current = next
+    persistGuideGroups(next)
+  }
+
+  const endDrag = (landed: GuideGroupId | undefined): void => {
+    releaseListenersRef.current?.()
+    releaseListenersRef.current = undefined
+    const session = sessionRef.current
+    sessionRef.current = undefined
+    setDraggingKind(undefined)
+    setDropTarget(undefined)
+    if (session === undefined) return
+    if (session.holdTimer !== undefined) clearTimeout(session.holdTimer)
+    if (!session.picked) return
+    // A picked-up gesture swallows the click that follows its release (a
+    // landing must never also open the tile); the swallow window expires on
+    // its own, so a lost click event cannot poison the NEXT real click.
+    swallowClickUntilRef.current = Date.now() + 600
+    if (landed !== undefined) landTile(session.kind, landed)
+  }
+
+  const attachSession = (session: DragSession): () => void => {
+    const pick = (): void => {
+      if (session.picked) return
+      session.picked = true
+      setDraggingKind(session.kind)
+    }
+    const onMove = (event: PointerEvent): void => {
+      if (event.pointerId !== session.pointerId) return
+      if (!session.picked) {
+        // Touch hands the gesture back to scrolling (the browser finishes it
+        // with a pointercancel — an interrupted drag is a no-op anyway);
+        // a mouse picks up as soon as it moves past the threshold.
+        if (session.pointerType !== 'mouse') { endDrag(undefined); return }
+        const moved = Math.hypot(event.clientX - session.startX, event.clientY - session.startY)
+        if (moved >= PICKUP_MOVE_PX) pick()
+        return
+      }
+      const block = event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[data-dsh-guide-block]')
+        : null
+      const target = block?.getAttribute('data-dsh-guide-block') as GuideGroupId | undefined ?? undefined
+      setDropTarget(target)
+    }
+    const onUp = (event: PointerEvent): void => {
+      if (event.pointerId !== session.pointerId) return
+      if (!session.picked) { endDrag(undefined); return }
+      // 落组以松手位置为准（手机桌面「松手落组」）：松手点命中的组收货，
+      // move 只负责沿途的高亮预览。
+      const block = event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[data-dsh-guide-block]')
+        : null
+      const landed = block?.getAttribute('data-dsh-guide-block') as GuideGroupId | undefined ?? undefined
+      endDrag(landed)
+    }
+    const onCancel = (): void => { endDrag(undefined) }
+    document.addEventListener('pointermove', onMove)
+    document.addEventListener('pointerup', onUp)
+    document.addEventListener('pointercancel', onCancel)
+    return () => {
+      document.removeEventListener('pointermove', onMove)
+      document.removeEventListener('pointerup', onUp)
+      document.removeEventListener('pointercancel', onCancel)
+    }
+  }
+
+  const onTilePointerDown = (tile: GuideTile, event: React.PointerEvent<HTMLButtonElement>): void => {
+    if (event.button !== 0) return
+    if (sessionRef.current !== undefined) return
+    const session: DragSession = {
+      kind: tile.kind,
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+      startX: event.clientX,
+      startY: event.clientY,
+      holdTimer: window.setTimeout(() => {
+        if (sessionRef.current === session) {
+          session.picked = true
+          setDraggingKind(session.kind)
+        }
+      }, PICKUP_HOLD_MS),
+      picked: false,
+    }
+    sessionRef.current = session
+    releaseListenersRef.current = attachSession(session)
+  }
+
+  const onTileClick = (tile: GuideTile): void => {
+    if (Date.now() < swallowClickUntilRef.current) return
+    tile.open()
+  }
+
   const registryTiles = collectGuideTiles(ctx, service)
-  const blocks: GuideBlock[] = [
-    { name: 'workspace', title: t('guideBlockWorkspace'), tiles: registryTiles.filter(tile => WORKSPACE_KINDS.has(tile.kind)) },
-    { name: 'session', title: t('guideBlockSession'), tiles: [terminalTile(ctx, service), ...registryTiles.filter(tile => SESSION_KINDS.has(tile.kind))] },
-    { name: 'more', title: t('guideBlockMore'), tiles: registryTiles.filter(tile => !WORKSPACE_KINDS.has(tile.kind) && !SESSION_KINDS.has(tile.kind)) },
-  ]
+  const synthesized = terminalTile(ctx, service)
+  const blocks: GuideBlock[] = GUIDE_GROUP_ORDER.map(id => ({
+    id,
+    title: t(GROUP_TITLE_KEY[id]),
+    tiles: [
+      ...(guideGroupOf(groups, TERMINAL_KIND) === id ? [synthesized] : []),
+      ...registryTiles.filter(tile => guideGroupOf(groups, tile.kind) === id),
+    ],
+  }))
   return (
     <div className={css.container} data-dsh-guide-blocks="">
       {blocks.filter(block => block.tiles.length > 0).map(block => (
-        <section key={block.name} data-dsh-guide-block={block.name} className={css.block} aria-label={block.title}>
+        <section
+          key={block.id}
+          data-dsh-guide-block={block.id}
+          className={draggingKind !== undefined && dropTarget === block.id ? `${css.block} ${css.blockDropTarget}` : css.block}
+          aria-label={block.title}
+        >
           <div className={css.blockTitle}>{block.title}</div>
           <div className={css.blockGrid}>
             {block.tiles.map(tile => (
               <button
                 key={tile.kind}
                 type="button"
-                className={css.tile}
+                className={draggingKind === tile.kind ? `${css.tile} ${css.tileDragging}` : css.tile}
                 data-dsh-guide-tile={tile.kind}
                 {...(tile.description !== undefined ? { title: tile.description() } : {})}
-                onClick={tile.open}
+                onPointerDown={(event) => { onTilePointerDown(tile, event) }}
+                onClick={() => { onTileClick(tile) }}
               >
                 <span className={css.tileIcon} aria-hidden="true">{tile.icon?.(20)}</span>
                 <span className={css.tileLabel}>{tile.label()}</span>

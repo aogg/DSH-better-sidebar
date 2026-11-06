@@ -813,9 +813,6 @@ export const ar: Record<string, string> = {
   commandsPage: 'الأوامر',
   guideDescCommands: 'تكوين الأوامر والسكربتات؛ النقر يشغّلها في تبويب جديد',
   // guide 起始页分块标题（native/guide-blocks.tsx）。
-  guideBlockWorkspace: 'مساحة العمل',
-  guideBlockSession: 'الجلسات والمهام',
-  guideBlockMore: 'الإضافات والإعدادات',
   commandsNewCommand: 'أمر جديد',
   commandsNewRule: 'قاعدة سكربت جديدة',
   commandsRefreshScripts: 'تحديث السكربتات',

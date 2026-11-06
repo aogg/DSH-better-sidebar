@@ -1,5 +1,5 @@
 /**
- * guide 分块（宿主 guide 起始页 portal 替换，src/client/native/guide-blocks.tsx）。
+ * guide 分组（宿主 guide 起始页 portal 替换，src/client/native/guide-blocks.tsx）。
  *
  * 宿主 DOM 用假结构模拟（`[data-sidebar-right-guide]` + 罗盘 hero span + 含
  * `[data-slot="sidebar.right.tab.guide.entry"]` 的宿主入口 cell，与
@@ -7,12 +7,15 @@
  * 的注册表假体思路：getTabs/isTabEnabled/getTab/subscribe/subscribeState/openTab）。
  * 生产里 `files` 不是注册表描述符——它是 native/index.ts 的 files takeover，
  * 页面身份即 editor 描述符——所以假注册表放 editor 而不放 files，分块的
- * files tile 由 `isTabEnabled('editor')` 合成。钉住五件事：注入唯一
+ * files tile 由 `isTabEnabled('editor')` 合成。钉住这些：注入唯一
  * `data-dsh-guide-blocks` 隐藏样式且宿主入口 cell 仍在 DOM（仅 CSS 隐藏）、
- * portal 挂在 guide 根末尾、workspace/session/more 三块的 tile kind 集合
- * （含合成 terminal tile 与 guide 可见过滤）、tile 点击路由（已知 kind 走
- * openStartLink 的 service.openTab 参数、外部 kind 直通、设置不走 openTab）、
- * disposer / 宿主替换根 / 根移除的收敛与无残留。
+ * portal 挂在 guide 根末尾、quickstart/workbench/atlas/overflow 四组的 tile
+ * kind 集合（含合成 terminal tile 与 guide 可见过滤、未知 kind 兜底更多、
+ * 空组折叠）、tile 点击路由（已知 kind 走 openStartLink 的 service.openTab
+ * 参数、外部 kind 直通、设置不走 openTab）、持久化归属数据的读取与坏值
+ * 兜底、组间 pointer 拖动落组（鼠标阈值拾起 + 触摸长按拾起、落组高亮、
+ * 持久化写入、中断无损、拾起手势吞掉随后的点击）、写失败只记 error 界面
+ * 按本地草稿继续、disposer / 宿主替换根 / 根移除的收敛与无残留。
  */
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -28,17 +31,45 @@ import type { Context } from '../src/context-types.ts'
 
 setupReactAct()
 
-// The module graph reaches the plugin api via start-links.tsx's settings page;
-// nothing in these cases opens it — keep the RPC inert (start-links.spec 手法).
+/**
+ * settings 通道的假线材（vi.hoisted 供 mock 工厂引用）：`view` 是
+ * settingsGet 的回答（用例可预置 pluginSettings.guideGroups），`updates`
+ * 收集 settingsUpdate 的 patch，fail* 让对应调用抛错（写失败契约）。
+ */
+const wire = vi.hoisted(() => ({
+  view: { value: {} as unknown, revision: 7 } as { value?: unknown; revision?: number },
+  updates: [] as Array<Record<string, unknown>>,
+  failGet: false,
+  failUpdate: false,
+}))
+
 vi.mock('../src/client/api.ts', () => ({
   api: {
-    settingsGet: vi.fn(async () => ({ value: {}, revision: 7 })),
-    settingsUpdate: vi.fn(async (patch: Record<string, unknown>) => ({ value: patch, revision: 8 })),
+    settingsGet: vi.fn(async () => {
+      if (wire.failGet) throw new Error('settings route rejected')
+      return wire.view
+    }),
+    settingsUpdate: vi.fn(async (patch: Record<string, unknown>) => {
+      if (wire.failUpdate) throw new Error('settings write failed')
+      wire.updates.push(patch)
+      wire.view = { value: { ...(wire.view.value as object), ...patch }, revision: 8 }
+      return wire.view
+    }),
   },
 }))
 
+// The mocked settings wire above is the ONLY settings face these cases use
+// (settingsGet / settingsUpdate 的假线材由 vi.hoisted 的 wire 驱动)。
+
 beforeAll(() => {
   Object.defineProperty(navigator, 'language', { value: 'en-US', configurable: true })
+})
+
+afterEach(() => {
+  wire.view = { value: {}, revision: 7 }
+  wire.updates.length = 0
+  wire.failGet = false
+  wire.failUpdate = false
 })
 
 /** 每个用例的注册句柄登记处（afterEach 兜底清理，防单用例失败泄漏 portal）。 */
@@ -200,7 +231,7 @@ describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
     expect(document.querySelectorAll('div[data-dsh-guide-blocks]')).toHaveLength(1)
   })
 
-  it('三个分块与 tile kind 集合：workspace(files/search/git)、session(合成 terminal + subagent/sidechat/history)、more(settings/webview/commands/dsh-context)', async () => {
+  it('四个分组与 tile kind 集合：quickstart(合成terminal+files/search)、workbench(git/subagent/commands)、atlas(sidechat/history/settings/webview)、overflow(dsh-context)', async () => {
     mountGuide()
     const { service } = fakeService()
     let dispose: () => void = () => {}
@@ -208,15 +239,22 @@ describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
     disposers.push(dispose)
     await flush()
     const blocks = [...document.querySelectorAll('div[data-dsh-guide-blocks] section[data-dsh-guide-block]')]
-    expect(blocks.map(node => node.getAttribute('data-dsh-guide-block'))).toEqual(['workspace', 'session', 'more'])
-    // 块标题走 locales 的三键（en-US 快照）。
-    expect(blocks[0]!.textContent).toContain(t('guideBlockWorkspace'))
-    expect(blocks[1]!.textContent).toContain(t('guideBlockSession'))
-    expect(blocks[2]!.textContent).toContain(t('guideBlockMore'))
-    // kind 集合与 order 排序（guide order 升序；terminal 合成 tile 在 session 块首位）。
-    expect(tileKindsOf('workspace')).toEqual(['files', 'search', 'git'])
-    expect(tileKindsOf('session')).toEqual(['terminal', 'subagent', 'sidechat', 'history'])
-    expect(tileKindsOf('more')).toEqual(['settings', 'webview', 'commands', 'dsh-context'])
+    // 组名与新 locale 键（en-US 快照）：全新组名，绝不沿用旧三块口径。
+    expect(blocks.map(node => node.getAttribute('data-dsh-guide-block'))).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
+    expect(blocks[0]!.textContent).toContain(t('guideGroupQuickstart'))
+    expect(blocks[1]!.textContent).toContain(t('guideGroupWorkbench'))
+    expect(blocks[2]!.textContent).toContain(t('guideGroupAtlas'))
+    expect(blocks[3]!.textContent).toContain(t('guideGroupOverflow'))
+    expect(blocks[0]!.textContent).toContain('Quick start')
+    expect(blocks[1]!.textContent).toContain('Workbench')
+    expect(blocks[2]!.textContent).toContain('Atlas')
+    expect(blocks[3]!.textContent).toContain('Overflow')
+    // kind 集合与 order 排序（guide order 升序；合成 terminal tile 在 quickstart 组首位）。
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
+    expect(tileKindsOf('workbench')).toEqual(['git', 'subagent', 'commands'])
+    expect(tileKindsOf('atlas')).toEqual(['sidechat', 'history', 'settings', 'webview'])
+    // 外部插件 kind（dsh-context）默认落「更多」组。
+    expect(tileKindsOf('overflow')).toEqual(['dsh-context'])
     // editor 描述符不出自己的 tile：它的页面身份就是 files takeover。
     expect(document.querySelector('div[data-dsh-guide-blocks] [data-dsh-guide-tile="editor"]')).toBeNull()
     // 合成 terminal tile 存在，且无快捷键目录时回退静态 Ctrl+` 键帽。
@@ -373,5 +411,277 @@ describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
     expect(newRoot.lastElementChild?.getAttribute('data-dsh-guide-blocks-host')).toBe('')
     expect(document.querySelectorAll('style[data-dsh-guide-blocks]')).toHaveLength(1)
     expect(document.querySelectorAll('[data-dsh-guide-tile]').length).toBeGreaterThan(0)
+  })
+})
+
+/**
+ * 组间拖动迁移与持久化归属（pluginSettings.guideGroups）。pointer 手势用
+ * 派发事件模拟：down（tile 上，记录起点）→ move（target = 目标块，命中高亮）
+ * → up（落组）。jsdom 无布局，hit-test 走 e.target.closest 的派发 target，
+ * 与生产鼠标不捕获时的自然命中同一语义。
+ */
+describe('guide 分组（组间拖动迁移 + 持久化）', () => {
+  /** 构造 pointer 事件（PointerEvent 优先，jsdom 缺构造器时 MouseEvent 补属性兜底）。 */
+  function pointerEvent(type: string, init: { pointerType?: string; clientX?: number; clientY?: number; pointerId?: number } = {}): Event {
+    if (typeof PointerEvent === 'function') {
+      return new PointerEvent(type, {
+        bubbles: true, cancelable: true, button: 0, buttons: 1,
+        pointerId: init.pointerId ?? 1, pointerType: init.pointerType ?? 'mouse',
+        clientX: init.clientX ?? 0, clientY: init.clientY ?? 0,
+      })
+    }
+    const event = new MouseEvent(type, {
+      bubbles: true, cancelable: true, button: 0, buttons: 1,
+      clientX: init.clientX ?? 0, clientY: init.clientY ?? 0,
+    })
+    Object.defineProperty(event, 'pointerId', { value: init.pointerId ?? 1 })
+    Object.defineProperty(event, 'pointerType', { value: init.pointerType ?? 'mouse' })
+    return event
+  }
+
+  /** 冲刷 persist 队列与读回的微任务（mock 全部立即 resolve，几轮足够）。 */
+  async function flushMicrotasks(): Promise<void> {
+    await act(async () => {
+      for (let round = 0; round < 12; round += 1) await Promise.resolve()
+    })
+  }
+
+  function tileEl(kind: string): Element {
+    const node = document.querySelector(`div[data-dsh-guide-blocks] [data-dsh-guide-tile="${kind}"]`)
+    if (node === null) throw new Error(`missing guide tile: ${kind}`)
+    return node
+  }
+
+  function blockEl(group: string): HTMLElement {
+    const node = document.querySelector(`div[data-dsh-guide-blocks] section[data-dsh-guide-block="${group}"]`)
+    if (node === null) throw new Error(`missing guide block: ${group}`)
+    return node as HTMLElement
+  }
+
+  /** 鼠标拖动手势：down（拾起前）→ move（超阈值拾起）→ move 到落点（目标组
+   *  高亮）→ up 落组（落组以松手位置命中的组为准——生产语义「松手落组」）。
+   *  targetGroup=null 即落点在任何组之外（body 上松手）。 */
+  function dragGesture(kind: string, targetGroup: string | null): void {
+    const tile = tileEl(kind)
+    act(() => { tile.dispatchEvent(pointerEvent('pointerdown', { clientX: 10, clientY: 10 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointermove', { clientX: 40, clientY: 40 })) })
+    const landTarget: EventTarget = targetGroup === null ? document.body : blockEl(targetGroup)
+    act(() => { landTarget.dispatchEvent(pointerEvent('pointermove', { clientX: 55, clientY: 55 })) })
+    act(() => { landTarget.dispatchEvent(pointerEvent('pointerup', { clientX: 60, clientY: 60 })) })
+  }
+
+  it('持久化归属读取：assignments 把 git 换到 atlas、files 落 overflow，渲染跟随；非法组值按段丢弃走默认', async () => {
+    wire.view = { value: { pluginSettings: { guideGroups: { assignments: { git: 'atlas', files: 'overflow' } } } }, revision: 7 }
+    const { root: firstRoot } = mountGuide()
+    const { service } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(tileKindsOf('atlas')).toEqual(['git', 'sidechat', 'history', 'settings', 'webview'])
+    expect(tileKindsOf('overflow')).toEqual(['files', 'dsh-context'])
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'search'])
+    expect(tileKindsOf('workbench')).toEqual(['subagent', 'commands'])
+    act(() => { dispose(); firstRoot.remove() })
+    // 非法组值（nope 不在组清单）按段丢弃：git 回默认工坊组，其余条目仍生效。
+    wire.view = { value: { pluginSettings: { guideGroups: { assignments: { git: 'nope', files: 'overflow' } } } }, revision: 7 }
+    const { root: secondRoot } = mountGuide()
+    let dispose2: () => void = () => {}
+    act(() => { dispose2 = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose2)
+    await flush()
+    expect(tileKindsOf('workbench')).toEqual(['git', 'subagent', 'commands'])
+    expect(tileKindsOf('overflow')).toEqual(['files', 'dsh-context'])
+    // 整体坏值（guideGroups 非对象）兜底默认布局。
+    act(() => { dispose2(); secondRoot.remove() })
+    wire.view = { value: { pluginSettings: { guideGroups: 'garbage' } }, revision: 7 }
+    mountGuide()
+    let dispose3: () => void = () => {}
+    act(() => { dispose3 = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose3)
+    await flush()
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
+    expect(tileKindsOf('workbench')).toEqual(['git', 'subagent', 'commands'])
+  })
+
+  it('settingsGet 失败静默默认布局（起始页绝不等待更绝不依赖设置通道）', async () => {
+    wire.failGet = true
+    mountGuide()
+    const { service } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
+    expect(tileKindsOf('overflow')).toEqual(['dsh-context'])
+  })
+
+  it('空组折叠：「更多」组无成员时整组不渲染', async () => {
+    mountGuide()
+    // 注册表只含已知 kind（无外部插件）：overflow 组零成员 → 整块剔除。
+    const { service } = fakeService({ tabs: [
+      tabOf({ id: 'editor', title: 'Editor', order: 5 }),
+      tabOf({ id: 'search', title: 'Search', order: 20 }),
+      tabOf({ id: 'git', title: 'Changes', order: 30 }),
+      tabOf({ id: 'subagent', title: 'Tasks', order: 40 }),
+      tabOf({ id: 'sidechat', title: 'Side chat', order: 50 }),
+      tabOf({ id: 'history', title: 'History', order: 60 }),
+      tabOf({ id: 'settings', title: 'Settings', order: 70 }),
+      tabOf({ id: 'webview', title: 'Webview pages', order: 80 }),
+      tabOf({ id: 'commands', title: 'Commands', order: 90 }),
+    ] })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(document.querySelector('div[data-dsh-guide-blocks] section[data-dsh-guide-block="overflow"]')).toBeNull()
+    expect(document.querySelectorAll('div[data-dsh-guide-blocks] section[data-dsh-guide-block]')).toHaveLength(3)
+  })
+
+  it('鼠标拖动落组：阈值拾起 → 目标组高亮 → 松手落组，DOM 换组且 patch 持久化 pluginSettings.guideGroups', async () => {
+    const { root } = mountGuide()
+    const { service, openTab } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(tileKindsOf('quickstart')).toContain('files')
+    // 拾起后拖动中：tile 进入半透明拖动态，落点组高亮（CSS module hash 类名含语义名）。
+    const tile = tileEl('files')
+    act(() => { tile.dispatchEvent(pointerEvent('pointerdown', { clientX: 10, clientY: 10 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointermove', { clientX: 40, clientY: 40 })) })
+    expect(tile.className).toContain('tileDragging')
+    act(() => { blockEl('atlas').dispatchEvent(pointerEvent('pointermove', { clientX: 55, clientY: 55 })) })
+    expect(blockEl('atlas').className).toContain('blockDropTarget')
+    expect(blockEl('workbench').className).not.toContain('blockDropTarget')
+    act(() => { blockEl('atlas').dispatchEvent(pointerEvent('pointerup', { clientX: 60, clientY: 60 })) })
+    await flushMicrotasks()
+    // 松手后拖动态与高亮全部撤下。
+    expect(tileEl('files').className).not.toContain('tileDragging')
+    expect(blockEl('atlas').className).not.toContain('blockDropTarget')
+    // DOM 换组：files 出现在 atlas 组，quickstart 不再有它。
+    expect(tileKindsOf('atlas')).toContain('files')
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'search'])
+    // 持久化 patch 形状：pluginSettings.guideGroups.assignments 只记偏离默认的条目。
+    expect(wire.updates).toHaveLength(1)
+    const patch = wire.updates[0]!['pluginSettings'] as { guideGroups?: { assignments?: Record<string, string> } }
+    expect(patch['guideGroups']?.['assignments']).toEqual({ files: 'atlas' })
+    // 落组不是点击：openTab 一次都不该被碰。
+    expect(openTab).not.toHaveBeenCalled()
+    // 「刷新/重启后保持」：同一 wire 文档重新挂载，落组结果读回即渲染。
+    act(() => { dispose(); root.remove() })
+    mountGuide()
+    let dispose2: () => void = () => {}
+    act(() => { dispose2 = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose2)
+    await flush()
+    expect(tileKindsOf('atlas')).toContain('files')
+  })
+
+  it('拖动落点在任何组之外：无损回原组（无写入、无高亮残留），且这次手势吞掉随后的点击', async () => {
+    mountGuide()
+    const { service, openTab } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+    disposers.push(dispose)
+    await flush()
+    dragGesture('files', null)
+    await flushMicrotasks()
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
+    expect(wire.updates).toHaveLength(0)
+    // 拾起过（即便落空）的手势吞掉紧随的 click：files 不打开。
+    act(() => { tileEl('files').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    expect(openTab).not.toHaveBeenCalled()
+  })
+
+  it('pointercancel 中断：无损回原组（本来就没落组，无任何写入）', async () => {
+    mountGuide()
+    const { service } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    const tile = tileEl('git')
+    act(() => { tile.dispatchEvent(pointerEvent('pointerdown', { clientX: 10, clientY: 10 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointermove', { clientX: 40, clientY: 40 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointercancel')) })
+    await flushMicrotasks()
+    expect(tileKindsOf('workbench')).toEqual(['git', 'subagent', 'commands'])
+    expect(wire.updates).toHaveLength(0)
+  })
+
+  it('触摸语义：拾起前的移动让位给滚动（会话取消、click 正常打开）；长按拾起后拖动落组', async () => {
+    vi.useFakeTimers()
+    try {
+      mountGuide()
+      const { service, openTab } = fakeService()
+      let dispose: () => void = () => {}
+      act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+      disposers.push(dispose)
+      const tile = tileEl('search')
+      // 拾起前移动（未到长按时长）：手势让位滚动，会话取消。
+      act(() => { tile.dispatchEvent(pointerEvent('pointerdown', { pointerType: 'touch', clientX: 10, clientY: 10 })) })
+      act(() => { document.body.dispatchEvent(pointerEvent('pointermove', { pointerType: 'touch', clientX: 30, clientY: 12 })) })
+      expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
+      // click 正常打开（未拾起的手势不吞点击）。
+      act(() => { tile.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+      expect(openTab).toHaveBeenLastCalledWith({ type: 'search' })
+      // 长按 260ms 拾起，移动命中 atlas，松手落组。
+      act(() => { tile.dispatchEvent(pointerEvent('pointerdown', { pointerType: 'touch', clientX: 10, clientY: 10 })) })
+      act(() => { vi.advanceTimersByTime(300) })
+      act(() => { blockEl('atlas').dispatchEvent(pointerEvent('pointermove', { pointerType: 'touch', clientX: 60, clientY: 60 })) })
+      act(() => { blockEl('atlas').dispatchEvent(pointerEvent('pointerup', { pointerType: 'touch', clientX: 60, clientY: 60 })) })
+      expect(tileKindsOf('atlas')).toContain('search')
+      await flushMicrotasks()
+      expect(wire.updates).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('写失败只记 error、界面按本地草稿继续（下次落组从新读开始）', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      mountGuide()
+      const { service } = fakeService()
+      let dispose: () => void = () => {}
+      act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+      disposers.push(dispose)
+      await flush()
+      wire.failUpdate = true
+      dragGesture('git', 'atlas')
+      await flushMicrotasks()
+      // 界面保持本地乐观草稿：git 已在 atlas。
+      expect(tileKindsOf('atlas')).toContain('git')
+      expect(wire.updates).toHaveLength(0)
+      expect(errorSpy).toHaveBeenCalled()
+      // 写恢复后再次落组：队列从新读开始，照常持久化（累积合并进同一 map）。
+      wire.failUpdate = false
+      dragGesture('files', 'workbench')
+      await flushMicrotasks()
+      expect(wire.updates).toHaveLength(1)
+      const patch = wire.updates[0]!['pluginSettings'] as { guideGroups?: { assignments?: Record<string, string> } }
+      // guideGroups 是整体替换（读回最新文档后合并），两次落组都在其中。
+      expect(patch['guideGroups']?.['assignments']).toEqual(expect.objectContaining({ git: 'atlas', files: 'workbench' }))
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+
+  it('会话内连续落组：第二次落组基于最新 assignments（拖了又拖不丢第一次的结果）', async () => {
+    mountGuide()
+    const { service } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    dragGesture('files', 'atlas')
+    dragGesture('search', 'workbench')
+    await flushMicrotasks()
+    expect(tileKindsOf('atlas')).toEqual(['files', 'sidechat', 'history', 'settings', 'webview'])
+    // 组内保持 guide order 升序：search(20) 在 git(30) 之前。
+    expect(tileKindsOf('workbench')).toEqual(['search', 'git', 'subagent', 'commands'])
+    const patch = wire.updates.at(-1)!['pluginSettings'] as { guideGroups?: { assignments?: Record<string, string> } }
+    expect(patch['guideGroups']?.['assignments']).toEqual({ files: 'atlas', search: 'workbench' })
   })
 })

@@ -795,9 +795,6 @@ export const pt: Record<string, string> = {
   commandsPage: 'Comandos',
   guideDescCommands: 'Configure comandos e scripts; um clique os executa num novo separador',
   // guide 起始页分块标题（native/guide-blocks.tsx）。
-  guideBlockWorkspace: 'Espaço de trabalho',
-  guideBlockSession: 'Sessões & tarefas',
-  guideBlockMore: 'Plugins & configurações',
   commandsNewCommand: 'Novo comando',
   commandsNewRule: 'Nova regra de script',
   commandsRefreshScripts: 'Atualizar scripts',

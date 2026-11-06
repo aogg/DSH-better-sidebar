@@ -810,9 +810,6 @@ export const ru: Record<string, string> = {
   commandsPage: 'Команды',
   guideDescCommands: 'Настройте команды и скрипты; клик запускает их в новой вкладке',
   // guide 起始页分块标题（native/guide-blocks.tsx）。
-  guideBlockWorkspace: 'Рабочая область',
-  guideBlockSession: 'Сессии и задачи',
-  guideBlockMore: 'Плагины и настройки',
   commandsNewCommand: 'Новая команда',
   commandsNewRule: 'Новое правило скриптов',
   commandsRefreshScripts: 'Обновить скрипты',
