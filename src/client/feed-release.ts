@@ -39,6 +39,20 @@ import { attachWorkspaceRelease, noteSessionActivated, releaseWorkspaceNow } fro
 import type { SidebarStore } from './state.ts'
 
 /**
+ * 临时关闭（2026-11-05）：跨工作区切换的「立即释放」整条分支。
+ *
+ * 症状：新建会话对话框里切换工作区 → 宿主 session/create 返回、座位一换 → 本链路
+ * 为新旧会话各读一次 `session.cwd`（旧会话读不到就 400，见日志），判定跨工作区后
+ * 调 `releaseWorkspaceNow`：旧工作区全部 keepMounted 页面卸载成「恢复中」、工作区
+ * 缓存清空、推送订阅全挂起，体感就是整屏刷新。
+ *
+ * 关闭后：不读 cwd、不判边界，落回原有的「会话切走延时释放」（30s 窗口，同工作区
+ * 与跨工作区一视同仁；有会话根缓存就用它算项目级延迟，没有就用全局值）。删除本开关
+ * 即恢复原行为。
+ */
+const WORKSPACE_RELEASE_DISABLED = true
+
+/**
  * Normalize a root for comparison: trailing slashes fold (a `/w/` listing and
  * a `/w` cwd are the same workspace; the POSIX root `/` is left alone).
  */
@@ -120,6 +134,12 @@ export function attachFeedRelease(store: SidebarStore): () => void {
   /** The switch decision: a real workspace boundary releases at once; a
    * same-workspace switch (or an unresolved root) arms the delay timer. */
   const decide = (previous: string, next: string | undefined, atEpoch: number): void => {
+    if (WORKSPACE_RELEASE_DISABLED) {
+      // 临时关闭（见文件头 WORKSPACE_RELEASE_DISABLED）：跳过工作区边界判定与
+      // session.cwd 读取，直接走原延时释放（有根缓存就用它算项目级延迟）。
+      arm(previous, atEpoch, rootCache.get(previous))
+      return
+    }
     void resolveRoots(previous, next, atEpoch).then(({ prev, next: nextRoot }) => {
       if (atEpoch !== epoch) return
       if (next !== undefined && nextRoot !== undefined) noteSessionActivated(next, nextRoot)

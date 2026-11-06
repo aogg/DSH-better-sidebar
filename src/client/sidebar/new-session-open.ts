@@ -37,6 +37,19 @@ import { clickVisibleRightbarExpand } from './right-panel-open.ts'
 /** mounted 座位尚未切到新会话时的唯一一次重试延迟。 */
 export const NEW_SESSION_MOUNT_RETRY_MS = 250
 
+/**
+ * 临时关闭（2026-11-05）：新建会话上屏时的「固定打开网页 + 自动展开右栏」整条钩子。
+ *
+ * 症状：在新建会话对话框上方切换工作区时，宿主 `session/create` 一旦返回，本钩子
+ * 就把新会话判为「新建上屏」，随即调用宿主 `sidebarRight.toggleExpanded()`（或对
+ * `[data-sidebar-right-expand]` 派发 click）与 `openWebviewPage`——宿主布局在一次
+ * 表单交互中途重排，新建会话对话框被重渲染/重挂，工作区选择框回退到默认/原有值。
+ *
+ * 关闭范围：只关「新会话上屏」这一条触发；子代理/后台任务的自动激活
+ * （sidebar/use-host-feeds.ts）不受影响。恢复方案确认后删掉本开关即可（删掉即原行为）。
+ */
+const NEW_SESSION_HOOK_DISABLED = true
+
 /** 宿主右栏控制器的结构化探测面（README 契约的展开动词）。 */
 interface ExpandFace {
   isExpanded?: () => boolean
@@ -104,6 +117,8 @@ export function useRightbarOpenOnNewSession(ctx: Context, store: SidebarStore, s
     if (prev === undefined) return
     const fresh = ids.filter(id => !prev.has(id))
     if (fresh.length === 0) return
+    // 临时关闭（见文件头 NEW_SESSION_HOOK_DISABLED）：基线照装，命中即止。
+    if (NEW_SESSION_HOOK_DISABLED) return
 
     const fire = (): boolean => {
       const mounted = mountedSessionId(ctx)
