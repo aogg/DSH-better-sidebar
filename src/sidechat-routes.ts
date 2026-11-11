@@ -15,7 +15,11 @@
  *   api-proxy's session.fork and the subagent fork provider use), with the
  *   parent's preset composition and provider/model selection so the child's
  *   first request shares the parent's token prefix (provider-side prefix
- *   cache reuse);
+ *   cache reuse). The fork SOURCE is the parent's live agent when this
+ *   process holds it, else the parent's PERSISTED RECORD read without the
+ *   session write lease (a "cold" parent: the host restarted, the parent
+ *   never opened here, or it is live in ANOTHER DSH process) — never
+ *   `agents.resume`, which would fight over the write lease;
  * - the first prompt (boundary + question) and every follow-up are admitted
  *   with the stock `agent.followup`;
  * - a cold thread (DSH restart, or a closed thread) is resumed with
@@ -72,7 +76,7 @@ import {
 } from './sidechat-core.ts'
 import type { AssistantLiveBuffer } from './assistant-live.ts'
 import { requireString, SidebarError } from './wire.ts'
-import { readPersistedSession } from './session-store.ts'
+import { readPersistedSession, type PersistedSession } from './session-store.ts'
 
 /**
  * The plugin's producer-owned message source kind. Message sources are a
@@ -363,6 +367,56 @@ function liveThreadAgent(ctx: Context, childId: string): Agent | undefined {
   return agents?.get(childId)
 }
 
+/** The parent header fields the fork reads (cwd / depth / preset). A plain
+ *  structural type: the live session's `SessionHeader` carries the same
+ *  optional fields (plus its own, irrelevant here), and the persisted header's
+ *  `Record<string, unknown>` rest satisfies the missing optionals — both
+ *  assign without a cast. */
+type ForkParentHeader = {
+  cwd?: string
+  delegationDepth?: number
+  agentPreset?: string
+}
+
+/**
+ * The COLD parent's persisted record, for the fork source `sidechat.start`
+ * builds when this process holds no live parent agent. Readers never touch
+ * the session lock: `persistence.open(id, 'read')` takes no write lease
+ * (session-store.ts), so the record reads cleanly while ANOTHER DSH process
+ * owns the parent live — that cross-process fork is exactly the case this
+ * covers, and it is why resuming the parent is forbidden (resume takes the
+ * write lease: it fails with SessionAlreadyOwned when another process owns
+ * the session, and even when it succeeds it would steal the lease and yank
+ * the parent out from under its owning process).
+ *
+ * The two failure modes are deliberately different: a MISSING persistence
+ * SERVICE is a 503 (the route cannot answer honestly without it), while an
+ * unreadable RECORD — the session does not exist, or its log cannot be
+ * opened — resolves to `undefined`, which the caller turns into a 404
+ * not-found (the parent is genuinely unknown, not merely not running).
+ * @param ctx - host plugin context.
+ * @param sessionId - the parent session whose record to read.
+ * @returns the persisted record, or `undefined` when there is none.
+ */
+async function persistedParent(
+  ctx: Context,
+  sessionId: string,
+): Promise<PersistedSession | undefined> {
+  const persistence = ctx.get('sessionPersistence') as SidebarSessionPersistenceService | undefined
+  if (persistence === undefined) {
+    throw new SidebarError('sidechat-error', 'the session persistence service is unavailable', 503)
+  }
+  try {
+    return await readPersistedSession(persistence, sessionId)
+  } catch {
+    // Record-missing is a RESULT here, not a swallowed bug: readPersistedSession
+    // rejects exactly when no usable record exists (unknown id, unreadable log),
+    // and the caller's undefined → 404 mapping is the designed answer — the
+    // service-missing 503 above is the only honest failure this helper raises.
+    return undefined
+  }
+}
+
 /**
  * The thread's event log (seed + its own events, already expanded): the live
  * agent's in-memory log while the thread is attached — the freshest read,
@@ -628,30 +682,53 @@ export function buildSidechatApi(
       const rawQuestion = (payload as { question?: unknown }).question
       const question = typeof rawQuestion === 'string' ? rawQuestion.trim() : ''
       const parent = liveThreadAgent(ctx, sessionId)
+      // The fork SOURCE, normalized across the live and the cold parent. A
+      // parent this process does not hold live ("cold": the host restarted,
+      // the parent never opened here, or it is LIVE IN ANOTHER DSH PROCESS —
+      // the 3081-style multi-instance deployment) is derived straight from
+      // its persisted record and NEVER resumed into existence:
+      // `agents.resume` takes the session's WRITE lease, so a parent owned
+      // elsewhere fails with SessionAlreadyOwned — and even when it succeeds
+      // it would steal the lease and yank the parent out from under the
+      // owning process. The persisted read is lease-free (`open(id, 'read')`,
+      // see persistedParent / session-store.ts), so the record is complete
+      // and readable in every cold case. Only when NO record exists either
+      // (never opened, or pruned) is the parent genuinely unknown — a 404
+      // not-found, replacing the old 409 "is not running" that made every
+      // cold-parent click unusable.
+      const parentOptions = parent?.options
+      let parentEvents: readonly SidechatLogEvent[]
+      let parentHeader: ForkParentHeader
       if (parent === undefined) {
-        throw new SidebarError('sidechat-error', `parent session "${sessionId}" is not running`, 409)
+        const persisted = await persistedParent(ctx, sessionId)
+        if (persisted === undefined) {
+          throw new SidebarError('not-found', `parent session "${sessionId}" not found`, 404)
+        }
+        parentEvents = persisted.events as unknown as readonly SidechatLogEvent[]
+        parentHeader = persisted.header
+      } else {
+        parentEvents = parent.session.snapshotEvents() as unknown as readonly SidechatLogEvent[]
+        parentHeader = parent.session.header
       }
-      const parentSession = parent.session
       // The parent's CURRENT model route. agent.options freezes the
       // creation-time deployment default — a composer model switch rides
       // `model/selection` events + the session-local selection and never
       // rewrites options — so the child inherits the durable projection
       // (falling back to the options snapshot only when the log carries no
-      // selection at all). Inheriting parent.options verbatim silently
-      // shipped the stale default instead of the model the user sees
-      // selected in the parent composer (#368).
-      const parentSelection = parentModelSelection(
-        parentSession.snapshotEvents() as unknown as readonly SidechatLogEvent[],
-      )
-      const routeProvider = parentSelection?.provider ?? parent.options.provider
-      const routeModel = parentSelection?.model ?? parent.options.model
+      // selection at all — a fallback the cold parent lacks entirely, since
+      // its record carries no live options). Inheriting parent.options
+      // verbatim silently shipped the stale default instead of the model the
+      // user sees selected in the parent composer (#368).
+      const parentSelection = parentModelSelection(parentEvents)
+      const routeProvider = parentSelection?.provider ?? parentOptions?.provider
+      const routeModel = parentSelection?.model ?? parentOptions?.model
       const inheritance = buildSidechatInheritance(
-        parentSession.snapshotEvents() as unknown as readonly SidechatLogEvent[],
+        parentEvents,
         live?.chunksFor(sessionId) ?? [],
       )
       const { agentPreset, setup } = await composeChildSetup(
         ctx,
-        resolvePresetId(parentSession.header, parentSession.snapshotEvents()),
+        resolvePresetId(parentHeader, parentEvents),
       )
       const childId = `session-${randomUUID()}` as SessionId
       const label = question === '' ? SIDE_NEW_THREAD_TITLE : sideLabel(question)
@@ -686,12 +763,22 @@ export function buildSidechatApi(
       // the inherited inbox replays to empty.
       const targetEffort = parentSelection !== undefined
         ? (parentSelection.reasoningEffort === undefined ? undefined : ReasoningEffortId(parentSelection.reasoningEffort))
-        : parent.options.reasoningEffort
-      const childAgentOptions: CreateAgentOptions['agentOptions'] = {
-        ...parent.options,
-        ...(routeProvider === undefined ? {} : { provider: routeProvider }),
-        ...(routeModel === undefined ? {} : { model: routeModel }),
-      }
+        : parentOptions?.reasoningEffort
+      const childAgentOptions: CreateAgentOptions['agentOptions'] = parentOptions === undefined
+        // Cold parent: the persisted record carries NO live options snapshot,
+        // so there is nothing to inherit — the child routes exactly what the
+        // parent's log projects, and everything else (maxTokens etc.) takes
+        // the deployment defaults. An accepted degradation of the cold fork,
+        // never worth a lease-taking resume of the parent.
+        ? {
+            ...(routeProvider === undefined ? {} : { provider: routeProvider }),
+            ...(routeModel === undefined ? {} : { model: routeModel }),
+          }
+        : {
+            ...parentOptions,
+            ...(routeProvider === undefined ? {} : { provider: routeProvider }),
+            ...(routeModel === undefined ? {} : { model: routeModel }),
+          }
       if (targetEffort !== undefined) {
         childAgentOptions.reasoningEffort = targetEffort
       } else {
@@ -700,11 +787,13 @@ export function buildSidechatApi(
       const options: CreateAgentOptions = {
         sessionId: childId,
         meta: {
-          ...(parentSession.header.cwd === undefined ? {} : { cwd: parentSession.header.cwd }),
-          parentSession: parentSession.id,
+          ...(parentHeader.cwd === undefined ? {} : { cwd: parentHeader.cwd }),
+          // The requested id, not `parent.session.id`: the cold parent has no
+          // live session object to read the id from (and the live one matches).
+          parentSession: sessionId as SessionId,
           isSeeded: true,
           origin: 'subagent',
-          delegationDepth: (parentSession.header.delegationDepth ?? 0) + 1,
+          delegationDepth: (parentHeader.delegationDepth ?? 0) + 1,
           ...(agentPreset === undefined ? {} : { agentPreset }),
         },
         seed: seed as unknown as readonly SessionEvent[],

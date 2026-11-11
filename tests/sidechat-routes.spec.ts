@@ -3,9 +3,10 @@
  * / 'sidechat.cancel' / 'sidechat.dispose' / 'sidechat.info' /
  * 'sidechat.events'): the custom-seed thread creation (with the
  * in-progress-turn synthetic close and the dangling-tool-call snapshot
- * fallback), the boundary+question first prompt, follow-ups on live and cold
- * (resumed) agents, cancel, dispose, and the transcript reads (seed cut,
- * afterSeq deltas, tail cap, live/persisted sources).
+ * fallback, from a LIVE or a COLD persisted parent), the boundary+question
+ * first prompt, follow-ups on live and cold (resumed) agents, cancel,
+ * dispose, and the transcript reads (seed cut, afterSeq deltas, tail cap,
+ * live/persisted sources).
  */
 import { describe, expect, it, vi } from 'vitest'
 import { SUBAGENT_DESCRIPTOR_VERSION } from '@deepseek-ai/dsh-subagent'
@@ -446,16 +447,84 @@ describe('sidechat.start', () => {
     expect(options.agentOptions.reasoningEffort).toBeUndefined()
   })
 
-  it('rejects a non-running parent', async () => {
-    const parent = agent('parent', { events: [] })
+  it('derives a cold parent thread from its persisted record (no 409)', async () => {
     const child = agent('child')
-    const services = happyServices(parent, child)
-    const idle = ctxWith({
-      ...services,
-      agents: { ...services.agents, get: vi.fn((_id: unknown) => undefined) },
+    const services = happyServices(undefined, child)
+    // The parent is cold in THIS process: the host restarted, or it is live
+    // in ANOTHER DSH instance holding the write lease (the 3081 case). The
+    // fork must derive from the persisted record — lease-free
+    // open(id, 'read') — never agents.resume.
+    services.agents.get = vi.fn((_id: unknown) => undefined)
+    services.open.mockImplementation(async () => ({
+      header: { cwd: '/p', agentPreset: 'preset-a', delegationDepth: 0 },
+      inheritedEventCount: 0,
+      read: async () => ({
+        events: [
+          ev('user/message', 0, { content: [{ type: 'text', text: 'q' }], source: { kind: 'user' } }),
+          ev('turn/end', 1, { turn: 1, reason: { kind: 'completed' } }),
+          ev('model/selection', 2, { provider: 'p2', model: 'm2', reasoningEffort: 'high' }),
+        ],
+      }),
+      close: async () => {},
+    }))
+    const api = buildSidechatApi(ctxWith(services))
+
+    const { childId } = await api['sidechat.start']({ sessionId: 'parent', question: 'cold question' })
+
+    expect(childId).toMatch(/^session-/)
+    expect(services.open).toHaveBeenCalledWith('parent', 'read')
+    expect(services.resume).not.toHaveBeenCalled()
+    expect(services.create).toHaveBeenCalledTimes(1)
+    const options = services.create.mock.calls[0]![0] as {
+      meta: Record<string, unknown>
+      seed: readonly { type: string; data: Record<string, unknown> }[]
+      agentOptions: Record<string, unknown>
+    }
+    // The seed is the persisted log (completed turn + the recorded selection,
+    // verbatim) + descriptor.
+    expect(options.seed.map(event => event.type)).toEqual([
+      'user/message', 'turn/end', 'model/selection', 'subagent/descriptor',
+    ])
+    // The persisted selection routes the child: no live options exist to
+    // inherit, so agentOptions carry exactly the recorded route.
+    expect(options.agentOptions).toEqual({ provider: 'p2', model: 'm2', reasoningEffort: 'high' })
+    expect(options.meta).toMatchObject({
+      parentSession: 'parent',
+      origin: 'subagent',
+      isSeeded: true,
+      delegationDepth: 1,
+      agentPreset: 'preset-a',
+      cwd: '/p',
     })
-    const idleApi = buildSidechatApi(idle)
-    await expect(idleApi['sidechat.start']({ sessionId: 'parent', question: 'q' })).rejects.toThrow(/not running/)
+    // The boundary + question first contact rides the child as usual.
+    expect(child.inject).toHaveBeenCalledTimes(1)
+    expect(child.followup).toHaveBeenCalledTimes(1)
+    const message = child.followup.mock.calls[0]![0] as { content: Array<{ text: string }> }
+    expect(message.content[0]!.text).toBe('cold question')
+    expect(services.rename).toHaveBeenCalledWith(child.session, sideLabel('cold question'))
+  })
+
+  it('rejects a cold parent whose persisted record cannot be read as not-found', async () => {
+    const child = agent('child')
+    const services = happyServices(undefined, child)
+    services.agents.get = vi.fn((_id: unknown) => undefined)
+    services.open = vi.fn(async () => { throw new Error('unknown session') })
+    services.sessionPersistence = { open: services.open }
+    const api = buildSidechatApi(ctxWith(services))
+    // No live agent AND no record: the parent is genuinely unknown.
+    await expect(api['sidechat.start']({ sessionId: 'ghost', question: 'q' }))
+      .rejects.toMatchObject({ code: 'not-found', status: 404 })
+    expect(services.create).not.toHaveBeenCalled()
+  })
+
+  it('fails loudly when a cold parent has no persistence service to read', async () => {
+    const services = happyServices(undefined, agent('child'))
+    const api = buildSidechatApi(ctxWith({
+      agents: { ...services.agents, get: vi.fn((_id: unknown) => undefined) },
+    }))
+    await expect(api['sidechat.start']({ sessionId: 'parent', question: 'q' }))
+      .rejects.toMatchObject({ code: 'sidechat-error', status: 503 })
+    expect(services.create).not.toHaveBeenCalled()
   })
 
   it('degrades when the agents service is absent', async () => {

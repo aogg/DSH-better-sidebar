@@ -2,6 +2,10 @@
 
 > 本文档收录 dsh-better-sidebar 的完整发布历史（最新版摘要见 [README](README.md)；同步发布于 [GitHub Releases](https://github.com/omdsh-dev/DSH-better-sidebar/releases)）。
 
+### 未发布
+
+- 🐞 **侧边对话「冷父会话」不再 409**（`src/sidechat-routes.ts` 的 `sidechat.start`）：父会话不在本进程 live 注册表时（宿主重启过、父会话 live 在另一个 DSH 进程——多实例部署/3081 测试实例场景、或从未在本进程打开过），原实现直接抛 409 `parent session "…" is not running`，用户点开侧边对话 Tab（autoCreate → `sidechat.start`）必现失败。现在冷父会话改为**直接从持久层记录构造 fork 源**：新增 `persistedParent()` 走 `persistence.open(id, 'read')` 读头与事件——**读租约不取写租约**，另一进程持有写租约时照样可读（见 session-store.ts 头注释）；记录也读不到（从未打开/已清理）才抛 404 `not found`（替换原 409 文案），`sessionPersistence` 服务缺失仍 503。**禁止用 `agents.resume` 恢复父会话**：resume 要取写租约，跨进程场景必 `SessionAlreadyOwned` 失败，即使成功也会抢走租约干扰持有方。live 路径行为不变；冷路径的取舍：种子/继承快照/预设/模型路由（`model/selection` 投影，缺选择事件时不再有 options 回退）/delegationDepth/cwd 全部照常从持久记录派生，仅 `agentOptions` 无 live options 可继承（只带投影出的 provider/model，maxTokens 等落 deployment 默认——已接受的降级，注释写明）。测试：`tests/sidechat-routes.spec.ts` 原「rejects a non-running parent」改写为「冷父会话从持久记录派生线程」（断言 seed/agentOptions/meta/boundary+question 注入照旧、且绝不调 `agents.resume`），新增持久记录读取失败 → 404、ctx 无 persistence 服务 → 503 两例；其余用例原样保持。
+
 ### v0.28.37
 
 - 🗂️ **guide 起始页分组重构**（`src/client/native/guide-blocks.tsx` + 新纯逻辑模块 `src/client/native/guide-groups.ts`）：参考手机 app 桌面的分组方式重新设计分组，组名全部起新名字、locale 全部新键名——旧「工作区 / 会话与任务 / 插件与配置」三块口径废除，改为**固定四组**：`quickstart`「常用」（Quick start：files / search / 合成 terminal，高频入口置顶，手机桌面 dock 语义）、`workbench`「工坊」（Workbench：git 变更 / 任务 / 命令，干活的主题组）、`atlas`「万象」（Atlas：侧边对话 / 历史 / 网页 / 设置，浏览与辅助主题组）、`overflow`「更多」（Overflow：**插件不认识的入口一律收进这里**——未知 kind、外部插件注册的 tab 类型、未归入任何已知组的入口，组永远排最后，手机桌面「更多」文件夹的兜底位）。组内 tile 保持 guide order 升序；组为空自动整组收起不渲染（既有契约保持）。
