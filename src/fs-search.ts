@@ -43,12 +43,22 @@
  * engines are name matchers (fd takes --fixed-strings without --full-path,
  * rg's globs match single path segments), so the walk owns the fragment
  * semantics alone.
+ *
+ * The walk itself has an optional NATIVE fast path (napi-rs, `rust/`): the
+ * entry of `searchFilesPlain` first asks `src/native/index.ts` for the
+ * compiled addon and hands the whole tree to Rust when the exclude set is
+ * expressible as literal names. It is a speed-up of THIS walk, not another
+ * semantics: every failure (no `.node`, dlopen error, wildcard exclude,
+ * native throw) returns undefined there and the JS body below runs unchanged,
+ * so the result set is identical by construction — pinned by
+ * tests/fs-search-native-parity.spec.ts.
  */
 import type { Dirent } from 'node:fs'
 import { opendir, stat } from 'node:fs/promises'
 import { isAbsolute, join, sep } from 'node:path'
 import { homedir } from 'node:os'
-import type { ExcludeTest } from './exclude-patterns.ts'
+import type { ExcludeMatcher, ExcludeTest } from './exclude-patterns.ts'
+import { disableNative, nativeSidebar } from './native/index.ts'
 import { resolveTarget } from './path-security.ts'
 import { SKIP_DIR_NAMES, runEngine, usableEngines } from './search-engines.ts'
 import { debugLog } from './search-debug.ts'
@@ -164,6 +174,79 @@ function isDirectPathQuery(query: string): boolean {
 }
 
 /**
+ * The literal names the NATIVE walk can reproduce, or `undefined` when this
+ * request must stay on the JS walk.
+ *
+ * The decision lives HERE, on the TypeScript side, because only the compiler
+ * knows which patterns are expressible: the native side implements nothing but
+ * exact base-name comparison (`rust/crates/sidebar-native/src/exclude.rs`), and
+ * "is this pattern set a set of literal names?" cannot be answered in Rust
+ * without re-implementing the glob grammar (two grammars drifting apart is
+ * exactly the class of bug this file's exclude probe exists to prevent).
+ *
+ * - no patterns at all → `[]` (native eligible, nothing to skip);
+ * - every pattern a `name`-kind body without `*` / `?` → those bodies;
+ * - anything else (wildcards, path-anchored, `**` head) → `undefined`;
+ * - a bare `ExcludeTest` function (a hand-written probe, e.g. in tests) carries
+ *   neither field → `undefined`: conservative by design, a missed speed-up
+ *   costs milliseconds, a wrong exclusion costs correctness.
+ */
+function literalExcludeNames(exclude: ExcludeTest | undefined): readonly string[] | undefined {
+  if (exclude === undefined) return []
+  const probe = exclude as ExcludeTest & Partial<ExcludeMatcher>
+  if (probe.wildcard !== false || !Array.isArray(probe.literalNames)) return undefined
+  return probe.literalNames
+}
+
+/**
+ * The native walk attempt (P0: `rust/crates/sidebar-native` `name_walk`).
+ * Returns `undefined` when this request did NOT go native — the caller then runs
+ * the JS walk below verbatim. That is the whole contract: native is a faster
+ * implementation of the same walk, never a different answer.
+ *
+ * Preconditions, each one falling back to JS:
+ * 1. a loaded addon (`nativeSidebar()`; covers `.node` missing / dlopen failure /
+ *    `DSH_SIDEBAR_NATIVE=0`, all cached inside the loader);
+ * 2. the exclude set is expressible as literal names (see literalExcludeNames);
+ * 3. a non-empty needle — an empty query is an empty result, not worth a trip
+ *    across the N-API boundary.
+ *
+ * A native throw is not retried: `disableNative()` kills the module for the rest
+ * of the process, so one broken build costs one slow search instead of one per
+ * keystroke.
+ */
+async function searchFilesNative(root: string, query: string, opts: FsSearchOptions): Promise<FsSearchResult | undefined> {
+  if (query.trim() === '') return undefined
+  const native = nativeSidebar()
+  if (native === null) return undefined
+  const literalNames = literalExcludeNames(opts.exclude)
+  if (literalNames === undefined) return undefined
+  const started = performance.now()
+  try {
+    const walk = await native.nameWalk(
+      root,
+      query,
+      opts.maxVisited ?? DEFAULT_MAX_VISITED,
+      opts.maxMatches ?? DEFAULT_MAX_MATCHES,
+      literalNames,
+    )
+    // Shape guard: a half-initialized addon must not be able to serve
+    // `undefined` as a result list. Failing here drops into the catch below.
+    if (!Array.isArray(walk?.matches) || !Array.isArray(walk.dirs) || typeof walk.truncated !== 'boolean') {
+      throw new TypeError(`nameWalk returned an unexpected shape: ${Object.keys(walk ?? {}).join(',')}`)
+    }
+    debugLog(`[dsh-search] engine=native root=${relRoot(root)} query="${query.trim()}" hits=${walk.matches.length} truncated=${walk.truncated} ${(performance.now() - started).toFixed(0)}ms`)
+    return { matches: walk.matches, dirs: walk.dirs, truncated: walk.truncated }
+  } catch (error) {
+    // A broken/panicking addon must not break searches: record why, disable it
+    // for the rest of the process, and let this very request fall through to
+    // the JS walk (the caller's result is unchanged).
+    disableNative(`nameWalk threw: ${String(error)}`)
+    return undefined
+  }
+}
+
+/**
  * The plain-JS fallback walk: search `root` recursively for entries whose
  * name contains `query` (case-insensitive), or — for a query carrying a
  * path separator, which no NAME can contain — whose root-relative path
@@ -178,6 +261,13 @@ function isDirectPathQuery(query: string): boolean {
  *  whole search).
  */
 export async function searchFilesPlain(root: string, query: string, opts: FsSearchOptions = {}): Promise<FsSearchResult> {
+  // Native first — an acceleration of THIS walk, gated on the three
+  // preconditions documented on searchFilesNative. `undefined` means "not this
+  // request": the unchanged JS walk below is the one and only fallback, so the
+  // two implementations can only ever differ by being wrong, which the parity
+  // spec forbids.
+  const nativeResult = await searchFilesNative(root, query, opts)
+  if (nativeResult !== undefined) return nativeResult
   const needle = query.trim().toLowerCase()
   if (needle === '') return { matches: [], dirs: [], truncated: false }
   const maxMatches = opts.maxMatches ?? DEFAULT_MAX_MATCHES

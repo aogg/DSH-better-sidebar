@@ -79,6 +79,8 @@
   ],
   "scripts": {
     "build": "node -e \"require('node:fs').rmSync('lib',{recursive:true,force:true})\" && tsc -p tsconfig.build.json && tsdown",
+    "build:native": "node rust/scripts/build-native.mjs",
+    "native:install": "node rust/scripts/copy-into-lib.mjs",
     "prepublishOnly": "pnpm build",
     "typecheck": "tsc --noEmit",
     "bundle": "tsdown",

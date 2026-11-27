@@ -1,0 +1,7 @@
+# stable：napi 2.x / napi-derive 2.x 需要较新的 rustc（本机实测 1.100 可编）。
+#
+# 本机注意：默认 PATH 上的 `rustc` 是 1.63（系统包，太旧，编不了 napi 2），
+# 构建前必须 `export PATH=/root/.cargo/bin:$PATH`（rustup 装的 stable）。
+# 这个文件只声明「要 stable」，不会替你把 /root/.cargo/bin 加进 PATH。
+[toolchain]
+channel = "stable"

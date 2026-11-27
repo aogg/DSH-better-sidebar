@@ -154,4 +154,12 @@ registry/
 playwright-report/
 test-results/
 
+# Rust 原生模块（rust/README.md）：target/ 是 cargo 构建缓存，dist/ 是产物暂存，
+# lib/native/ 是 loader 的固定读取位置（随 lib/ 一起被 `pnpm build` 删掉、重建）。
+# .node 产物不入库：没有 Rust 的机器照样能 build 出纯 JS 产物，加载不到就降级。
+rust/target/
+rust/dist/
+lib/native/
+*.node
+
 .dsh/

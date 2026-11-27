@@ -1,0 +1,26 @@
+# 侧边栏原生模块（napi-rs）工作区。
+#
+# 为什么代码在仓库根的 rust/：用户拍板「Rust 代码目录固定在仓库根的 rust/」，
+# 与 src/、tests/ 平级随仓库入库；方案文档里的 native/ 是旧稿名字，不用了。
+#
+# 构建位置：**不在 /code/www 下编**（项目规则）。在副本里编：
+#   cd /app/cache/my/github/DSH-better-sidebar
+#   export PATH=/root/.cargo/bin:$PATH   # 本机默认 PATH 上的 rustc 是 1.63，太旧
+#   node rust/scripts/build-native.mjs
+[workspace]
+resolver = "2"
+members = ["crates/sidebar-native"]
+
+# opt-level=3 + lto + codegen-units=1：单个 crate、产物是分发给本机加载的
+# cdylib，编译时间不重要（约 20~40 s），运行时快才重要。
+# 注意：**profile 只认工作区根 manifest**，写在 crates/sidebar-native/Cargo.toml
+# 里会被 cargo 忽略并报警告，所以真实配置只有这一处。
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# panic = "abort"：产物不跨 FFI 展开异常，少一层 unwind 表、体积更小。
+# 唯一的代价是 Rust 侧 panic 直接 abort 进程 —— 所以 walk 用**显式栈迭代**
+# 而不是递归（见 crates/sidebar-native/src/walk.rs 的注释：深目录树递归
+# 溢出会 abort 掉整个 DSH host）。
+panic = "abort"

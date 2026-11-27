@@ -1,0 +1,25 @@
+[package]
+name = "sidebar-native"
+version = "0.1.0"
+edition = "2021"
+description = "DSH-better-sidebar 的 host 侧原生加速（napi-rs）：本轮只含整树文件名 walk"
+license = "MIT"
+publish = false
+
+[lib]
+# cdylib：产物是 .so / .dylib / .dll，由 rust/scripts/build-native.mjs 改名成
+# sidebar-native.node 交给 node 的 require 加载。
+crate-type = ["cdylib"]
+
+[dependencies]
+# 与实测原型同版本（napi 2.16.17 / napi-derive 2.16.13 / napi-build 2.7.0）。
+# napi4 = Node 10+ 的 ABI；async 供 AsyncTask / 后续 P1 的线程池使用。
+napi = { version = "2.16", default-features = false, features = ["napi4", "async"] }
+napi-derive = "2.16"
+
+[build-dependencies]
+napi-build = "2.7"
+
+# release profile（opt-level=3 / lto / codegen-units=1）写在 workspace 根
+# rust/Cargo.toml —— cargo 只认工作区根的 [profile.*]，写在成员 crate 里会被
+# 忽略并打警告。

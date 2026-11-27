@@ -36,6 +36,18 @@ export type ExcludeTest = (entryPath: string, name: string) => boolean
 export interface ExcludeMatcher extends ExcludeTest {
   /** Canonical identity of the compiled pattern set ('' when nothing valid). */
   readonly key: string
+  /** The subset of patterns the NATIVE fs.search walk can reproduce on its
+   *  own: `name`-kind patterns with no `*` / `?` anywhere (an exact base-name
+   *  comparison, case-folded per platform). Everything else — wildcards, any
+   *  path-anchored pattern, a `**` head — is left out of this list, because the
+   *  native side only does literal names (see src/native/index.ts).
+   *  Only meaningful together with {@link ExcludeMatcher.wildcard}. */
+  readonly literalNames: readonly string[]
+  /** true when at least one pattern CANNOT be expressed as a literal name, so
+   *  the native walk must not be used at all (it would either miss an
+   *  exclusion or drop too much). Declared conservatively: a pattern set is
+   *  native-eligible only when this is exactly `false`. */
+  readonly wildcard: boolean
 }
 
 /** One compiled pattern and the surface it claims. */
@@ -45,6 +57,9 @@ interface CompiledPattern {
    *  the name
    *  OR any trailing segment run of the relative path. */
   kind: 'name' | 'path' | 'suffix'
+  /** The normalized glob body (kept for {@link ExcludeMatcher.literalNames}:
+   *  a body with no wildcard IS the literal name). */
+  body: string
   regex: RegExp
 }
 
@@ -123,7 +138,7 @@ export function compileExcludePatterns(
     if (compiled.length >= EXCLUDE_PATTERN_LIMIT) break
     const normalized = normalizePattern(item)
     if (normalized === undefined) continue
-    compiled.push({ kind: normalized.kind, regex: globToRegExp(normalized.body, platform === 'win32') })
+    compiled.push({ kind: normalized.kind, body: normalized.body, regex: globToRegExp(normalized.body, platform === 'win32') })
   }
   if (compiled.length === 0) return undefined
   const needsRel = compiled.some(pattern => pattern.kind !== 'name')
@@ -159,5 +174,17 @@ export function compileExcludePatterns(
   // cwds match a given directory differently, so they must not share a cache
   // entry. NUL joins because no pattern body can contain one.
   const key = `${root}\0${compiled.map(pattern => `${pattern.kind}:${pattern.regex.source}:${pattern.regex.flags}`).join('\0')}`
-  return Object.assign(probe, { key })
+  // Which of these patterns a LITERAL-NAME matcher reproduces exactly (the
+  // native fs.search walk does nothing else): `name`-kind bodies without a
+  // wildcard compile to `^literal$`, i.e. an exact base-name comparison —
+  // case-folded on win32, case-sensitive elsewhere, exactly the platform
+  // semantics the native side implements. `**`-suffixed heads (kind 'suffix')
+  // are expressible as literal names too, but they also test trailing path
+  // runs, so they stay conservative: left out, `wildcard` becomes true, and
+  // the caller falls back to the JS walk (correct, just unaccelerated).
+  const literalNames = compiled
+    .filter(pattern => pattern.kind === 'name' && !/[*?]/.test(pattern.body))
+    .map(pattern => pattern.body)
+  const wildcard = compiled.some(pattern => !(pattern.kind === 'name' && !/[*?]/.test(pattern.body)))
+  return Object.assign(probe, { key, literalNames, wildcard })
 }
