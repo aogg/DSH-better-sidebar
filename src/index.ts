@@ -59,6 +59,11 @@ import * as git from './git.ts'
 // bound, in-flight dedupe). Wire protocol unchanged — same routes, payloads,
 // response shapes. Mutating routes invalidate through the same module.
 import { cachedGitRead, gitCacheKey, gitCacheRootOf, invalidateGitCacheFor } from './git-cache.ts'
+// The cheap read-only git metadata reads (HEAD, current branch, discovery, the
+// branch list) come from here: in-process `.git` reads with a CLI fallback. Its
+// mode is installed below from the resolved config; the optional pure-JS
+// provider seam stays dormant until a deployment installs one.
+import { configureGitData } from './git-data.ts'
 import { SettingsConflictError } from '@deepseek-ai/dsh-settings'
 import { AgentOpenRegistry, registerOpenTool, type AgentOpenRequest } from './agent-opens.ts'
 import { buildSubagentLiveApi, type SidebarSubagentLiveRoutes } from './subagent-live-route.ts'
@@ -1900,6 +1905,16 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // remote-unavailable error.
   git.installSubprocessResolver(() => ctx.get('subprocess'))
   const resolved = resolveSidebarConfig(config)
+  // Which layer answers the cheap git metadata reads (HEAD / branch / discovery
+  // / branch list): `auto` (default) tries the in-process `.git` read and falls
+  // back to the CLI, `cli` keeps the pre-direct-read behavior exactly. The
+  // `DSH_SIDEBAR_GIT_DATA` environment variable still overrides this per
+  // process, for bisecting a deployment without touching its profile.
+  //
+  // The optional pure-JS provider (layer 1 of ./git-data.ts) is installed here
+  // when a deployment wants one — one line, no caller changes:
+  //   installGitDataProvider(() => createIsomorphicGitAdapter())
+  configureGitData(resolved.gitDataMode)
   // The web runtime's bind-derived trust list (boot-sampled LAN literals
   // plus --trusted-host authorities) — the authoritative source the /api
   // gateway fence derives its list from. Read per request from the live

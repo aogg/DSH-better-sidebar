@@ -7,11 +7,12 @@
  *
  * Three mechanisms, all best-effort with a direct-recompute fallback:
  *
- * - HEAD-guarded entries: every entry remembers the `git rev-parse HEAD` of the
- *   repository root it was computed at. A later request re-reads HEAD (through
- *   a 1.5 s micro-cache so a burst of routes shares one rev-parse) and serves
- *   the entry only while the sha matches. HEAD moved → recompute in the
- *   foreground, so a refresh never lags a commit that already happened.
+ * - HEAD-guarded entries: every entry remembers the HEAD sha of the repository
+ *   root it was computed at (read in-process from `.git`, see `headOf`). A later
+ *   request re-reads HEAD (through a 1.5 s micro-cache so a burst of routes
+ *   shares one probe) and serves the entry only while the sha matches. HEAD
+ *   moved → recompute in the foreground, so a refresh never lags a commit that
+ *   already happened.
  * - Volatile entries (`git.worktrees`, `git.diff-range`): their result depends
  *   on WORKTREE file content, not only on HEAD — change counts and the
  *   worktree-vs-rev patch move with every edit, commit or not. These add a
@@ -36,6 +37,7 @@
  */
 import { resolve } from 'node:path'
 import * as git from './git.ts'
+import { readHeadOid } from './git-data.ts'
 
 /** Entries held at most (one answer ≈ one route+repo+params key; a handful of
  *  worktrees × a few filters × paging pages stays far below this). */
@@ -130,20 +132,28 @@ function cacheKey(parts: readonly (string | number | boolean | undefined)[]): st
 
 /**
  * HEAD of one repository root, shared across requests for
- * {@link HEAD_MICRO_TTL_MS}: one cheap subprocess per burst instead of one per
- * route, so the validity check never becomes the new serial cost of a refresh.
+ * {@link HEAD_MICRO_TTL_MS}: one cheap read per burst instead of one per route,
+ * so the validity check never becomes the new serial cost of a refresh.
+ *
+ * Since ./git-data.ts exists this is normally TWO FILE READS (`.git/HEAD` plus
+ * the ref file or `packed-refs`) rather than a `git rev-parse HEAD` child
+ * process: this single probe used to be the most frequent spawn in the whole
+ * plugin, because every HEAD-guarded route pays it per request. The subprocess
+ * is still there — and still the only path — whenever the direct layer declines
+ * (an `ssh://` workspace, a bare/reftable/foreign-owned repository, a
+ * `gitDataMode: 'cli'` deployment).
+ *
  * A failed rev-parse (unborn HEAD, not a repository) reads as `null` and is
- * cached like a value — the guard then compares `null === null`.
+ * cached like a value — the direct layer answers the same `null` for the same
+ * states, so the guard compares `null === null` either way.
  */
-async function headOf(root: string): Promise<string | null> {
+export async function headOf(root: string): Promise<string | null> {
   const id = rootIdentity(root)
   const cached = headCache.get(id)
   if (cached !== undefined && Date.now() - cached.at < HEAD_MICRO_TTL_MS) return cached.head
   const pending = headInFlight.get(id)
   if (pending !== undefined) return pending
-  const promise = git.runGit(root, ['rev-parse', 'HEAD'])
-    .then(sha => sha.trim())
-    .catch(() => null)
+  const promise = revParseHead(root)
     .then((head) => {
       headCache.set(id, { head, at: Date.now() })
       // A handful of repositories per process is the realistic bound; still,
@@ -157,6 +167,15 @@ async function headOf(root: string): Promise<string | null> {
     .finally(() => { headInFlight.delete(id) })
   headInFlight.set(id, promise)
   return promise
+}
+
+/** `git rev-parse HEAD` — through the direct `.git` read when it can answer. */
+async function revParseHead(root: string): Promise<string | null> {
+  const direct = await readHeadOid(root)
+  if (direct !== null) return direct.value
+  return await git.runGit(root, ['rev-parse', 'HEAD'])
+    .then(sha => sha.trim())
+    .catch(() => null)
 }
 
 /** Compute one answer, deduplicating concurrent same-key computations, and

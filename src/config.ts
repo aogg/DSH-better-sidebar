@@ -33,6 +33,17 @@ export {
 export interface SidebarConfig {
   /** Explorer row bound of one level. */
   listLimit?: number
+  /**
+   * Where the cheap read-only git metadata reads come from (see
+   * ./git-data.ts): `auto` — the in-process `.git` read first, the git CLI when
+   * that layer declines (default); `js` — the same behavior, pinned for tests
+   * and the A/B benchmark; `cli` — the layer is switched off and every read
+   * spawns git exactly as before. Also overridable per process through
+   * `DSH_SIDEBAR_GIT_DATA=cli|js|auto` (that variable wins, for bisecting a
+   * deployment without editing its profile). Non-volatile on purpose: a change
+   * remounts the plugin, which is when the layer is reconfigured.
+   */
+  gitDataMode?: 'auto' | 'js' | 'cli'
 }
 
 /**
@@ -52,11 +63,16 @@ export interface SidebarConfig {
  */
 const LimitsSchema = z.object({
   listLimit: z.number().step(1).min(1).default(1000),
+  // `gitDataMode`: see SidebarConfig. A plain union of constants (not a
+  // string-plus-check) so the Loader's form shows the three choices and a
+  // typo'd profile value is a validation error instead of a silent default.
+  gitDataMode: z.union([z.const('auto'), z.const('js'), z.const('cli')]).default('auto'),
 })
 
 /** Fully defaulted sidebar host settings. */
 export interface ResolvedSidebarConfig {
   listLimit: number
+  gitDataMode: 'auto' | 'js' | 'cli'
 }
 
 /**
@@ -66,8 +82,10 @@ export interface ResolvedSidebarConfig {
  * @returns Complete settings consumed by the host half.
  */
 export function resolveSidebarConfig(config: SidebarConfig | undefined): ResolvedSidebarConfig {
+  const mode = config?.gitDataMode
   return {
     listLimit: config?.listLimit ?? 1000,
+    gitDataMode: mode === 'cli' || mode === 'js' ? mode : 'auto',
   }
 }
 

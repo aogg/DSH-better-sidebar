@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }))
 
@@ -8,7 +8,19 @@ vi.mock('node:child_process', () => ({ spawn: spawnMock }))
 
 import { isGitRepo, worktrees } from '../src/git.ts'
 
+// This file's SUBJECT is the subprocess contract (argv shape, `windowsHide`,
+// the `-z` capability fallback), so it pins the CLI path: `gitDataMode` `cli`
+// switches the in-process `.git` reads off, and every read here therefore
+// really spawns. Without the pin, discovery would answer from the REAL
+// filesystem for paths that only exist in the mocks (and `C:\repo` is absolute
+// on Windows CI, where the direct layer would answer "not a repository"
+// instead of spawning).
+beforeEach(() => {
+  process.env.DSH_SIDEBAR_GIT_DATA = 'cli'
+})
+
 afterEach(() => {
+  delete process.env.DSH_SIDEBAR_GIT_DATA
   spawnMock.mockReset()
 })
 

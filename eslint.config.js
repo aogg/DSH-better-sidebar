@@ -27,6 +27,11 @@ export default tseslint.config(
       // 部署流程在发布克隆里留下的发布前备份目录（.pre-deploy-backup-<日期>/，
       // 内含整份旧构建产物）：同样不参与 lint，理由同上。
       '.pre-deploy-backup-*/',
+      // `.dsh/` 是本项目约定的临时文件目录（.gitignore 已忽略，见
+      // common--我的环境.md：临时脚本一律放 `.dsh/tmp/`）。里面的基准/探针脚本
+      // 是「跑一次就丢」的一次性脚本，不是产品代码：被 lint 进来只会让
+      // `pnpm lint` 报一堆 no-undef（console/process），噪声大于价值。
+      '.dsh/',
     ],
   },
 

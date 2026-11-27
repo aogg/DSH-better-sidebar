@@ -137,8 +137,10 @@ describe('dsh-better-sidebar plugin export shape', () => {
     // preference edit off the plugin-remount path (src/config.ts): the marked
     // fields are wrapped in Volatile references and committed live. A new
     // preference field that misses the mark makes every settings write remount
-    // the client. `listLimit` is deliberately NOT volatile (deployment limits
-    // keep the remount semantics); every PrefsSchema field must be.
+    // the client. `listLimit` and `gitDataMode` are deliberately NOT volatile
+    // (deployment limits keep the remount semantics — and for `gitDataMode` the
+    // remount is exactly when the direct-read layer is reconfigured); every
+    // PrefsSchema field must be.
     // The marking happens on the Loader ROW schema (Config spreads the
     // volatile copies over the limits); PrefsSchema itself stays unmarked.
     const { Config } = await import('../src/config.ts')
@@ -150,6 +152,6 @@ describe('dsh-better-sidebar plugin export shape', () => {
     }
     // The non-volatile residue is exactly the deployment-limit set.
     const nonVolatile = Object.entries(dict).filter(([, field]) => field?.meta?.volatile !== true).map(([key]) => key)
-    expect(nonVolatile).toEqual(['listLimit'])
+    expect(nonVolatile).toEqual(['listLimit', 'gitDataMode'])
   })
 })

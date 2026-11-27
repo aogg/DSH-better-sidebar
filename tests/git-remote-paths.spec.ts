@@ -263,6 +263,10 @@ describe('pathspec operands lower to native on the exported surface', () => {
   })
 
   it('keeps a LOCAL pathspec verbatim (no lowering outside ssh:// spellings)', async () => {
+    // `/repo` exists only in the mock, so the in-process discovery would answer
+    // "no repository" from the REAL filesystem and never spawn at all. This case
+    // is about the LOCAL SPAWN SHAPE, so it pins the CLI path.
+    process.env.DSH_SIDEBAR_GIT_DATA = 'cli'
     let childRuns = 0
     spawnMock.mockImplementation(() => {
       const child = new EventEmitter()
@@ -277,7 +281,11 @@ describe('pathspec operands lower to native on the exported surface', () => {
       return child
     })
 
-    await diff('/repo', '/repo/src/a.ts', false)
+    try {
+      await diff('/repo', '/repo/src/a.ts', false)
+    } finally {
+      delete process.env.DSH_SIDEBAR_GIT_DATA
+    }
 
     const diffArgs = spawnMock.mock.calls.at(-1)![1] as string[]
     expect(diffArgs[0]).toBe('-C') // the local spawn shape, untouched

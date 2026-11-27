@@ -8,6 +8,17 @@
  * machine-readable and paths stay literal (git's default C-quotes a non-ASCII
  * path, which every diff surface would render as the file name).
  *
+ * ONE EXCEPTION, and it is a read-only one: the four cheap metadata reads —
+ * repository discovery ({@link isGitRepo} / {@link repoRoots}), the current
+ * branch ({@link currentBranch}) and the branch list ({@link branches}) — ask
+ * ./git-data.ts first, which reads `.git` in-process (HEAD, refs/heads,
+ * packed-refs: 2–4 file reads instead of an ~18 ms child process). Every one of
+ * them answers `null` when it cannot be certain, and this module then runs the
+ * exact command it always ran — so an answer, a fallback and a `gitDataMode:
+ * 'cli'` deployment are all byte-identical to the pre-direct-read behavior.
+ * Nothing else moved: `status`, `diff`, `log`, `show`, `blame`, `worktree`,
+ * `submodule` and every write/network command stay on the binary.
+ *
  * Commits use the user's git global identity untouched (never sets
  * user.name/user.email).
  *
@@ -35,6 +46,7 @@ import { isAbsolute, join, relative } from 'node:path'
 import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import { gitQueueKey, runInGitQueue } from './git-queue.ts'
+import { readBranchNames, readChildWorkTreeRoot, readCurrentBranch, readWorkTreeRoot } from './git-data.ts'
 
 /** A parsed `git status --porcelain=v1 -z` entry. */
 export interface GitStatusEntry {
@@ -774,8 +786,15 @@ const repoRootsInFlight = new Map<string, Promise<string[]>>()
 
 /** Whether the directory is inside a git work tree (exit-0 `git rev-parse`).
  *  Probe timeout is short: a cwd on a stalled mount must not hold the panel
- *  hostage for the full command budget (issue #369). */
+ *  hostage for the full command budget (issue #369).
+ *
+ *  Direct read first: the same answer falls out of walking the cwd's parents for
+ *  `.git` (see ./git-data.ts), including the two states git words oddly — a
+ *  path inside a `.git` directory or a bare repository is "not inside a work
+ *  tree", which the direct layer reports as `null`. */
 export async function isGitRepo(cwd: string): Promise<boolean> {
+  const direct = await readWorkTreeRoot(cwd)
+  if (direct !== null) return direct.value !== null
   try {
     const out = await runGit(cwd, ['rev-parse', '--is-inside-work-tree'], DISCOVERY_TIMEOUT_MS)
     return out.trim() === 'true'
@@ -786,7 +805,28 @@ export async function isGitRepo(cwd: string): Promise<boolean> {
 
 /** The repository top level containing `cwd` (`git rev-parse --show-toplevel`). */
 async function directRepoRoot(cwd: string): Promise<string> {
+  const direct = await readWorkTreeRoot(cwd)
+  if (direct !== null) {
+    if (direct.value !== null) return direct.value
+    // git distinguishes "not a git repository" from "this operation must be run
+    // in a work tree" (a cwd inside `.git`, or a bare repo); both mean "no top
+    // level here", and every caller only ever reads the rejection.
+    throw new GitCommandError('not a git repository', 'not-repo', 'rev-parse')
+  }
   const out = await runGit(cwd, ['rev-parse', '--show-toplevel'], DISCOVERY_TIMEOUT_MS)
+  return out.trim()
+}
+
+/** The top level of ONE directory of the container scan: no climbing (a child
+ *  can only be a repository root through its own `.git` — see
+ *  `readChildWorkTreeRoot`), CLI fallback unchanged. */
+async function directChildRepoRoot(child: string): Promise<string> {
+  const direct = await readChildWorkTreeRoot(child)
+  if (direct !== null) {
+    if (direct.value !== null) return direct.value
+    throw new GitCommandError('not a git repository', 'not-repo', 'rev-parse')
+  }
+  const out = await runGit(child, ['rev-parse', '--show-toplevel'], DISCOVERY_TIMEOUT_MS)
   return out.trim()
 }
 
@@ -813,6 +853,14 @@ export function repoRoots(cwd: string): Promise<string[]> {
   return promise
 }
 
+/** Drop the per-cwd discovery cache (tests, and the A/B benchmark's two runs of
+ *  the same directory — production never needs it: entries expire in 60 s and a
+ *  moved repository is re-discovered by then). */
+export function clearRepoRootsCache(): void {
+  repoRootsCache.clear()
+  repoRootsInFlight.clear()
+}
+
 async function discoverRepoRoots(cwd: string): Promise<string[]> {
   try {
     const root = await directRepoRoot(cwd)
@@ -836,7 +884,7 @@ async function discoverRepoRoots(cwd: string): Promise<string[]> {
         ? `${cwd.replace(/\/+$/, '')}/${entry.name}`
         : join(cwd, entry.name)
       try {
-        const root = await directRepoRoot(child)
+        const root = await directChildRepoRoot(child)
         const lifted = remoteRootSpelling(cwd, root) ?? root
         if (!roots.some(existing => pathIdentity(existing) === pathIdentity(lifted))) roots.push(lifted)
       } catch {
@@ -863,6 +911,8 @@ export async function repoRoot(cwd: string, selected?: string): Promise<string> 
 
 /** The current branch name (`git rev-parse --abbrev-ref HEAD`; 'HEAD' when detached). */
 export async function currentBranch(cwd: string): Promise<string> {
+  const direct = await readCurrentBranch(cwd)
+  if (direct !== null) return direct.value
   const out = await runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'])
   return out.trim()
 }
@@ -1253,14 +1303,22 @@ export async function commit(cwd: string, message: string, selected?: string): P
   await runGit(await repoRoot(cwd, selected), ['commit', '-m', message])
 }
 
+/** Local branch short names, in `for-each-ref` byte order: the in-process read
+ *  when it can answer, the CLI list otherwise (both are the same array). */
+async function localBranchNames(root: string): Promise<string[]> {
+  const direct = await readBranchNames(root)
+  if (direct !== null) return direct.value
+  const raw = await runGit(root, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
+  return raw.split('\n').filter(line => line !== '')
+}
+
 /** Branch names (current first). */
 export async function branches(cwd: string, selected?: string): Promise<{ current: string; names: string[] }> {
   const root = await repoRoot(cwd, selected)
-  const [current, raw] = await Promise.all([
+  const [current, names] = await Promise.all([
     currentBranch(root).catch(() => 'HEAD'),
-    runGit(root, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']),
+    localBranchNames(root),
   ])
-  const names = raw.split('\n').filter(line => line !== '')
   return { current, names: names.includes(current) ? names : [current, ...names] }
 }
 
