@@ -33,6 +33,60 @@ export interface NativeNameWalk {
   truncated: boolean
 }
 
+/** 内容搜索兜底遍历的返回值，与 `rust/crates/sidebar-native/src/lib.rs` 的
+ *  `ContentWalkResult` 一一对应。 */
+export interface NativeContentWalkFile {
+  /** root 相对、'/' 分隔的路径。 */
+  path: string
+  /** 该文件**真实**命中总数（不受 per-file 预算影响）。 */
+  count: number
+  /** `count > hits.length`：该文件的 payload 被预算切过。 */
+  truncated: boolean
+  hits: NativeContentWalkHit[]
+}
+
+/** 一条 wire 命中（对齐 `ContentLineHit`）。`column` / `length` 是 **UTF-16
+ *  码元下标**（与 JS 字符串下标同币种），不是字节偏移。 */
+export interface NativeContentWalkHit {
+  /** 1 基行号。 */
+  line: number
+  /** 0 基列号。 */
+  column: number
+  length: number
+  /** 原始行文本（未折叠）。 */
+  text: string
+  before: string[]
+  after: string[]
+}
+
+/** 内容搜索 walk 的返回值。 */
+export interface NativeContentWalk {
+  /** 已按 **UTF-16 码元序**排序（与 JS `Array.sort()` 同口径）。 */
+  matches: NativeContentWalkFile[]
+  /** 是否被预算提前截断（`maxVisited` / `maxMatches` / `maxTotalHits` 任一）。 */
+  truncated: boolean
+  /** **true = 原生无法精确复刻这次搜索**（非法 UTF-8 文件名 / 读文件失败 /
+   *  作用域相对路径算不出 / 大小写折叠表风险）：调用方必须**整次**改跑 JS 实现。
+   *  见 `rust/crates/sidebar-native/src/content.rs` 文件头第 9、12 条。 */
+  fallback: boolean
+}
+
+/** `contentWalk` 的参数对象（对齐 Rust 的 `ContentWalkOptions`）。 */
+export interface NativeContentWalkOptions {
+  maxVisited: number
+  maxMatches: number
+  maxHitsPerFile: number
+  maxTotalHits: number
+  caseSensitive: boolean
+  wholeWord: boolean
+  /** 能表达成**纯字面名字**的排除名单（有通配符/路径型时调用方整次退 JS）。 */
+  excludeNames: readonly string[]
+  /** **JS 侧算好的** `needle.toLowerCase()`：免得两边的小写映射表分叉。 */
+  foldedQuery: string
+  /** include 命中的实体目录/文件（绝对路径，且都在 root 之内）。 */
+  scopes: { dirs: readonly string[]; files: readonly string[] }
+}
+
 /** 原生模块的导出面。 **加方法必须先加 Rust 导出**（lib.rs 是唯一事实来源）。 */
 export interface NativeSidebar {
   /**
@@ -59,6 +113,23 @@ export interface NativeSidebar {
     excludeNames: readonly string[],
     threads: number,
   ): Promise<boolean[]>
+  /**
+   * 整树**内容**搜索的兜底遍历（Rust `content_walk`，AsyncTask）：
+   * `src/fs-content-search.ts` 的 `searchContentPlain` 的等价加速实现。
+   *
+   * 只接受「字面量查询 + 无 includeGlobs + 无 gitFiles + 排除集合是纯字面名字」
+   * 这一种形态（判断全在调用方 `searchContentNative` 做，Rust 不猜语法）。
+   * 返回值里的 `fallback === true` 表示原生无法精确复刻这次搜索，调用方**整次**
+   * 改跑 JS —— 不是「这一条不准」，而是「这次别用原生」。
+   *
+   * 注意：这是三件里风险最高的一件，生产默认关闭（`DSH_SIDEBAR_NATIVE_CONTENT=1`
+   * 才启用，见调用点注释）。
+   */
+  contentWalk(
+    root: string,
+    query: string,
+    options: NativeContentWalkOptions,
+  ): Promise<NativeContentWalk>
 }
 
 /**
@@ -76,6 +147,7 @@ let loaded: Partial<NativeSidebar> | null | undefined
  */
 let cachedNameWalk: NativeSidebar['nameWalk'] | null | undefined
 let cachedCompactProbe: NativeSidebar['compactProbe'] | null | undefined
+let cachedContentWalk: NativeSidebar['contentWalk'] | null | undefined
 
 /** 单测注入的候选路径（`undefined` = 用默认候选表）。见 `setNativeCandidatesForTest`。 */
 let candidateOverride: string[] | undefined
@@ -127,17 +199,18 @@ function loadModule(): Partial<NativeSidebar> | null {
   for (const spec of candidates(triple)) {
     try {
       const module = require(spec) as Partial<NativeSidebar>
-      // 我们随包发布的那一版应当**两个能力都在**：这是对产物的可用性校验。
-      // 但校验结果按能力分别记（见 cachedNameWalk / cachedCompactProbe）：
-      // 一个只有 nameWalk 的旧产物不该让整树搜索一起失效 —— 那不是「原生坏
-      // 了」，只是「这个产物少了一个能力」，各降各的。
+      // 我们随包发布的那一版应当**三个能力都在**：这是对产物的可用性校验。
+      // 但校验结果按能力分别记（见 cachedNameWalk / cachedCompactProbe /
+      // cachedContentWalk）：一个只有 nameWalk 的旧产物不该让另外两条路径一起
+      // 失效 —— 那不是「原生坏了」，只是「这个产物少了一个能力」，各降各的。
       const hasNameWalk = typeof module.nameWalk === 'function'
       const hasCompactProbe = typeof module.compactProbe === 'function'
-      if (hasNameWalk || hasCompactProbe) {
-        debugLog(`[dsh-sidebar] native=on triple=${triple} path=${spec} nameWalk=${hasNameWalk ? 'on' : 'off'} compactProbe=${hasCompactProbe ? 'on' : 'off'}`)
+      const hasContentWalk = typeof module.contentWalk === 'function'
+      if (hasNameWalk || hasCompactProbe || hasContentWalk) {
+        debugLog(`[dsh-sidebar] native=on triple=${triple} path=${spec} nameWalk=${hasNameWalk ? 'on' : 'off'} compactProbe=${hasCompactProbe ? 'on' : 'off'} contentWalk=${hasContentWalk ? 'on' : 'off'}`)
         return module
       }
-      debugLog(`[dsh-sidebar] native 候选缺 nameWalk 与 compactProbe path=${spec}（跳过）`)
+      debugLog(`[dsh-sidebar] native 候选缺 nameWalk / compactProbe / contentWalk path=${spec}（跳过）`)
     } catch (error) {
       // 这一条不存在或 dlopen 失败：记录原因后试下一条。
       // 这里必须吞掉异常 —— loader 的契约就是「拿不到返回 null」，把 dlopen 的
@@ -182,13 +255,31 @@ export function nativeCompactProbe(): NativeSidebar['compactProbe'] | null {
 }
 
 /**
- * 完整可用的原生模块：**两个能力都在**才返回，否则 `null`。
+ * 取 `contentWalk` 能力；不可用返回 `null`（调用方原样走 JS 的内容搜索 walk）。
  *
- * 生产调用点用 {@link nativeNameWalk} / {@link nativeCompactProbe} 拿单个能力
- * （那个粒度不会因为另一个能力缺失而失效）；这个函数保留给「要整个模块」的
- * 单测与诊断场景。
+ * 缺这个能力通常意味着两件事之一：产物是 P0/P1 那一版（没导出 contentWalk），
+ * 或者本机根本没构建过原生模块 —— 两种都只让内容搜索那条路径降级。
  */
-export function nativeSidebar(): NativeSidebar | null {
+export function nativeContentWalk(): NativeSidebar['contentWalk'] | null {
+  if (cachedContentWalk !== undefined) return cachedContentWalk
+  const module = moduleOf()
+  const found = module !== null && typeof module.contentWalk === 'function' ? module.contentWalk : null
+  if (found === null && module !== null) debugLog('[dsh-sidebar] native 缺能力 contentWalk（仅该项走 JS）')
+  cachedContentWalk = found
+  return found
+}
+
+/** P0+P1 的两个能力（`nativeSidebar()` 的返回类型）。 */
+export type NativeSidebarCore = Pick<NativeSidebar, 'nameWalk' | 'compactProbe'>
+
+/**
+ * 完整可用的原生模块核心能力：**nameWalk 与 compactProbe 都在**才返回，否则 `null`。
+ *
+ * 生产调用点用 {@link nativeNameWalk} / {@link nativeCompactProbe} /
+ * {@link nativeContentWalk} 拿单个能力（那个粒度不会因为另一个能力缺失而失效）；
+ * 这个函数保留给「要整个模块」的单测与诊断场景（P0/P1 的四个 spec 在用）。
+ */
+export function nativeSidebar(): NativeSidebarCore | null {
   const nameWalk = nativeNameWalk()
   const compactProbe = nativeCompactProbe()
   if (nameWalk === null || compactProbe === null) return null
@@ -205,11 +296,15 @@ export function nativeSidebar(): NativeSidebar | null {
  */
 export function disableNative(reason: string): void {
   // 已经全停了就什么都不做：避免每次请求都刷同一行日志。
-  const already = loaded === null && cachedNameWalk === null && cachedCompactProbe === null
+  const already = loaded === null
+    && cachedNameWalk === null
+    && cachedCompactProbe === null
+    && cachedContentWalk === null
   if (!already) debugLog(`[dsh-sidebar] native=disabled reason=${reason}（本进程后续走 JS 实现）`)
   loaded = null
   cachedNameWalk = null
   cachedCompactProbe = null
+  cachedContentWalk = null
 }
 
 /** 复位缓存（单测用：模拟「有没有 .node」两种世界）。候选路径保持不动。 */
@@ -217,6 +312,7 @@ export function resetNativeForTest(): void {
   loaded = undefined
   cachedNameWalk = undefined
   cachedCompactProbe = undefined
+  cachedContentWalk = undefined
 }
 
 /**

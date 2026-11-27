@@ -81,9 +81,11 @@
  * exactly like the name search): the host route finishes its bounded run.
  */
 import { open, opendir, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path'
-import type { ExcludeTest } from './exclude-patterns.ts'
+import type { ExcludeMatcher, ExcludeTest } from './exclude-patterns.ts'
 import { compileExcludePatterns } from './exclude-patterns.ts'
+import { disableNative, nativeContentWalk } from './native/index.ts'
 import { resolveTarget } from './path-security.ts'
 import { SKIP_DIR_NAMES, runEngineArgv, usableEngines, type EngineProbe } from './search-engines.ts'
 import { debugLog } from './search-debug.ts'
@@ -688,6 +690,137 @@ function buildLineHits(lines: readonly string[], ranges: readonly LineRange[]): 
   })
 }
 
+/** Shorten an absolute search root for log lines: ~/ for the config home (same
+ *  rule as `src/fs-search.ts`'s relRoot — the two logs should read alike). */
+function relRoot(root: string): string {
+  const home = process.env.DSH_HOME !== undefined && process.env.DSH_HOME.trim() !== ''
+    ? process.env.DSH_HOME
+    : homedir()
+  if (root === home) return '~'
+  const boundary = home.endsWith(sep) ? home : home + sep
+  return root.startsWith(boundary) ? `~${root.slice(home.length)}` : root
+}
+
+/**
+ * Whether an `ExcludeTest` is expressible as a set of **literal base names** — the
+ * same verdict `src/fs-search.ts` applies to the name search (`literalExcludeNames`):
+ * only a compiled matcher that declares `wildcard === false` and carries its
+ * `literalNames` qualifies. A bare function (a hand-written probe in tests) carries
+ * neither field, hence "not expressible": a missed speed-up costs milliseconds, a
+ * wrong exclusion costs correctness.
+ */
+function literalPrefNames(prefExclude: ExcludeTest | undefined): readonly string[] | undefined {
+  if (prefExclude === undefined) return []
+  const probe = prefExclude as ExcludeTest & Partial<ExcludeMatcher>
+  if (probe.wildcard !== false || !Array.isArray(probe.literalNames)) return undefined
+  return probe.literalNames
+}
+
+/**
+ * A lone surrogate cannot survive the JS → Rust `String` conversion, and a needle
+ * carrying one would be rejected by napi (→ `disableNative`, i.e. a permanent
+ * downgrade for a request that simply isn't native-eligible). Detect it here.
+ */
+function isWellFormedUtf16(text: string): boolean {
+  return !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text)
+}
+
+/**
+ * The native attempt for the content walk (P2: `rust/crates/sidebar-native`
+ * `content_walk`, source `content.rs`). `undefined` means **this request did not go
+ * native** and the caller must run the unchanged JS walk below — the whole search
+ * falls back, never a per-file or per-line mix (the iron rule for this one).
+ *
+ * Gated on `DSH_SIDEBAR_NATIVE_CONTENT === '1'`: when rg is present this path is
+ * never reached at all (the dispatch answers through `rgContentSearch`), and this is
+ * the riskiest of the three native jobs — literal matching over arbitrary file
+ * content with four interacting budgets — so it ships **default off**.
+ *
+ * Preconditions, each one falling back to JS for the WHOLE search:
+ * 1. the env flag (above) and the addon's `contentWalk` capability (`nativeContentWalk()`
+ *    covers `.node` missing / dlopen failure / `DSH_SIDEBAR_NATIVE=0` / an older addon
+ *    that never exported it, all cached inside the loader);
+ * 2. `regex === false` — the regex dialect stays with JS (v2 promises the common
+ *    syntax only, and re-implementing it in Rust is a rewrite, not a hot swap);
+ * 3. `includeGlobs` empty — no glob grammar in Rust;
+ * 4. no glob/path-shaped EXCLUDE chips at all (`excludeGlobs` / `excludeDirs` /
+ *    `excludeFiles`): Rust only reproduces "a set of literal base names", applied as
+ *    "self or an ancestor" exactly like `buildContentFilter`;
+ * 5. `prefExclude` is expressible as literal names (see `literalPrefNames`);
+ * 6. `gitFiles === undefined` — the changed-set gate stays in JS;
+ * 7. every concrete include scope lies inside `root` (Rust derives the wire path with
+ *    `strip_prefix`, which cannot express a `..`-relative path);
+ * 8. a well-formed UTF-16 needle (see `isWellFormedUtf16`).
+ *
+ * A native throw is not retried: `disableNative()` kills the module for the rest of the
+ * process, so one broken build costs one slow search instead of one per keystroke.
+ * `fallback === true` in the returned payload is the Rust side telling us it met
+ * something it cannot reproduce exactly (a non-UTF-8 file NAME / a read error / a scope
+ * whose relative path cannot be derived / a case-insensitive hit on a non-ASCII
+ * character that Rust would case-fold — the fold tables move with Unicode versions, see
+ * `content.rs` §9); that is a "not this request" too, and the JS walk below answers it.
+ */
+async function searchContentNative(
+  root: string,
+  needle: string,
+  scopes: ContentScopes,
+  opts: ContentSearchOptions,
+): Promise<ContentSearchResult | undefined> {
+  // 默认关闭（见上面的文档注释）：只有显式开环境变量才允许进原生分支。
+  if (process.env.DSH_SIDEBAR_NATIVE_CONTENT !== '1') return undefined
+  const walk = nativeContentWalk()
+  if (walk === null) return undefined
+  // 条件 2：正则交给 JS
+  if (opts.regex === true) return undefined
+  // 条件 3：有 include glob 就退 JS（不在 Rust 里重实现 glob 语法）
+  if (scopes.includeGlobs.length > 0) return undefined
+  // 条件 4：排除集合只能是字面名字（glob / 实体路径型排除都退 JS）
+  if (scopes.excludeGlobs.length > 0 || scopes.excludeDirs.length > 0 || scopes.excludeFiles.length > 0) return undefined
+  // 条件 5：prefExclude 也必须是字面名字集合
+  const excludeNames = literalPrefNames(opts.prefExclude)
+  if (excludeNames === undefined) return undefined
+  // 条件 6：变更集过滤退 JS
+  if (opts.gitFiles !== undefined) return undefined
+  // 条件 7：include 的实体作用域必须在 root 之内
+  for (const dir of scopes.dirs) if (!underRoot(root, dir)) return undefined
+  for (const file of scopes.files) if (!underRoot(root, file)) return undefined
+  // 条件 8：孤立代理项
+  if (!isWellFormedUtf16(needle)) return undefined
+  const match = resolveMatchOptions(opts)
+  const started = performance.now()
+  try {
+    const result = await walk(root, needle, {
+      maxVisited: opts.maxVisited ?? DEFAULT_MAX_VISITED,
+      maxMatches: opts.maxMatches ?? DEFAULT_MAX_MATCHES,
+      maxHitsPerFile: opts.maxHitsPerFile ?? MAX_HITS_PER_FILE,
+      maxTotalHits: opts.maxTotalHits ?? MAX_TOTAL_HITS,
+      caseSensitive: match.caseSensitive,
+      wholeWord: match.wholeWord,
+      excludeNames: [...excludeNames],
+      // case-insensitive 时把 **JS 的**折叠结果送过去（Rust 用它当 needle，行内文本
+      // 仍由 Rust 折叠 —— 见 content.rs 第 9 条）。
+      foldedQuery: match.caseSensitive ? needle : needle.toLowerCase(),
+      scopes: { dirs: [...scopes.dirs], files: [...scopes.files] },
+    })
+    // Shape guard: a half-initialized addon must not be able to serve a malformed
+    // result. Failing here drops into the catch below.
+    if (!Array.isArray(result?.matches) || typeof result.truncated !== 'boolean' || typeof result.fallback !== 'boolean') {
+      throw new TypeError(`contentWalk returned an unexpected shape: ${Object.keys(result ?? {}).join(',')}`)
+    }
+    if (result.fallback) {
+      debugLog(`[dsh-search] content engine=native-fallback root=${relRoot(root)} query="${needle}"（原生无法精确复刻，整次走 JS）`)
+      return undefined
+    }
+    debugLog(`[dsh-search] content engine=native root=${relRoot(root)} query="${needle}" files=${result.matches.length} truncated=${result.truncated} ${(performance.now() - started).toFixed(0)}ms`)
+    return { matches: result.matches, truncated: result.truncated }
+  } catch (error) {
+    // A broken/panicking addon must not break searches: record why, disable it for the
+    // rest of the process, and let this very request fall through to the JS walk.
+    disableNative(`contentWalk threw: ${String(error)}`)
+    return undefined
+  }
+}
+
 /**
  * The plain-JS fallback walk: visit every include scope (the concrete dirs,
  * the lone files, and the whole workspace when glob includes or an empty
@@ -706,6 +839,12 @@ export async function searchContentPlain(
 ): Promise<ContentSearchResult> {
   const needle = query.trim()
   if (needle === '') return { matches: [], truncated: false }
+  // Native first — an acceleration of THIS walk, gated on the preconditions documented
+  // on searchContentNative. `undefined` means "not this request": the unchanged JS walk
+  // below is the one and only fallback, so the two implementations can only ever differ
+  // by being wrong, which the parity spec forbids.
+  const nativeResult = await searchContentNative(root, needle, scopes, opts)
+  if (nativeResult !== undefined) return nativeResult
   const matchLine = createLineMatcher(needle, resolveMatchOptions(opts))
   const maxFiles = opts.maxMatches ?? DEFAULT_MAX_MATCHES
   const maxVisited = opts.maxVisited ?? DEFAULT_MAX_VISITED

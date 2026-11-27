@@ -50,7 +50,7 @@ const SEP: char = std::path::MAIN_SEPARATOR;
 
 /// `src/search-engines.ts` 的 `SKIP_DIR_NAMES`（24 条），**逐条照抄**。
 /// 任何一侧增删都要同步另一侧，否则同名目录会在一侧被跳过、另一侧被下钻。
-const SKIP_DIR_NAMES: &[&str] = &[
+pub(crate) const SKIP_DIR_NAMES: &[&str] = &[
   ".git",
   "node_modules",
   ".pnpm-store",

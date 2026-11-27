@@ -28,6 +28,11 @@ impl ExcludeSet {
     }
   }
 
+  /// 集合为空时所有判定都短路（内容搜索每条路径都会问一次，空集合是常态）。
+  pub fn is_empty(&self) -> bool {
+    self.names.is_empty()
+  }
+
   /// `name` 是条目原样名字，`name_lower` 是调用点已经算好的 `to_lowercase()`
   /// 结果（避免每个条目为了 Windows 的大小写不敏感再折叠一次）。
   pub fn hit(&self, name: &str, name_lower: &str) -> bool {
