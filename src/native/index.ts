@@ -26,11 +26,19 @@ import { debugLog } from '../search-debug.ts'
 /** 整树 walk 的返回值，与 `rust/crates/sidebar-native/src/lib.rs` 的
  *  `NameWalkResult` 一一对应。 */
 export interface NativeNameWalk {
-  /** root 相对、'/' 分隔、已按 UTF-16 码元序排序（与 JS `Array.sort()` 同口径）。 */
+  /** root 相对、'/' 分隔、已按 UTF-16 码元序排序（与 JS `Array.sort()` 同口径）。
+   *  **遍历顺序是 getdents 原序**（与 `fs.opendir` 相同，决定预算截断点），最终
+   *  顺序由出口排序负责 —— 见 walk.rs 文件头第 8、9 条。 */
   matches: string[]
   /** `matches` 里属于目录（含指向目录的符号链接）的那部分。 */
   dirs: string[]
   truncated: boolean
+  /** **true = 原生拒绝为这次 walk 负责**：`matches` / `dirs` 一定是空的，调用方
+   *  必须原样改跑 JS walk。当前唯一来源是小写折叠表守卫（含非 ASCII 大写名字，
+   *  见 walk.rs 文件头第 11 条）。旧产物没有这个字段，按 `false` 处理。 */
+  fallbackRequired?: boolean
+  /** 退让原因，只用于日志/诊断（不参与分支）。 */
+  fallbackReason?: string | null
 }
 
 /** 内容搜索兜底遍历的返回值，与 `rust/crates/sidebar-native/src/lib.rs` 的

@@ -26,11 +26,18 @@ use napi::bindgen_prelude::*;
 #[napi(object)]
 pub struct NameWalkResult {
   /// root 相对、'/' 分隔、已排序（**UTF-16 码元序**，见 walk.rs 的 sort_utf16）。
+  /// `fallback_required === true` 时一定是空数组：那次 walk 的结果被整份丢弃。
   pub matches: Vec<String>,
   /// `matches` 里属于目录（含指向目录的符号链接）的那一部分。
   pub dirs: Vec<String>,
   /// 是否被 `max_visited` 或 `max_matches` 提前截断。
   pub truncated: bool,
+  /// **true = 这次 walk 的语义可能与本进程的 JS 实现分叉**，调用方必须丢掉
+  /// `matches` / `dirs`，原样改跑 JS 的 walk（不会返回半份可疑结果）。当前唯一
+  /// 触发者是小写折叠表守卫，见 walk.rs 文件头第 11 条。
+  pub fallback_required: bool,
+  /// 触发退让的具体原因，只用于日志/诊断；调用方不需要按它分支。
+  pub fallback_reason: Option<String>,
 }
 
 /// 整树文件名 walk：`src/fs-search.ts:180 searchFilesPlain` 的等价实现。

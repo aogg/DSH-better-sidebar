@@ -20,16 +20,40 @@
 //!    `matches.length >= maxMatches`（所以刚好把预算用光的那个目录命中同时
 //!    出现在 matches 和 dirs 里）。
 //! 7. 只下钻「真目录且不是符号链接」的条目（符号链接目录可能指回上层，成环）。
-//! 8. 每层按**字节序**排序后处理：JS 的 `for await (const dirent of level)` 走的是
-//!    libuv 的 `scandir` + `alphasort`（报告 §6.4 第 1 条），而 Rust 的
-//!    `fs::read_dir` 是 getdents 原序（创建序）。不显式排序，`maxVisited`
-//!    的截断点就一定对不上。
-//! 9. 结果排序：JS 的 `Array.prototype.sort()` 是 **UTF-16 码元序**，Rust
-//!    `String` 的 `Ord` 是 UTF-8 字节序。非 ASCII 名字上两者不同（中文在两种
-//!    序下一致，但 U+FF21 与 U+1F600 这类就会翻面），所以必须显式按 UTF-16 排。
-//!    排序发生在换成 '/' 分隔符**之前**（JS 也是先 `sort()` 再 `normalize()`）。
+//! 8. **每层保持 `fs::read_dir` 的 getdents 原序，绝不排序。** JS 那边是
+//!    `for await (const dirent of await opendir(dir))` —— `fs.opendir` 的迭代器
+//!    直接吐 getdents 的结果（实测：同一层按 zz-hit → mid-hit.txt → mm-hit →
+//!    aa-hit 创建，`opendir` 给出同一顺序，`readdir` 给出 aa-hit → mid-hit.txt →
+//!    mm-hit → zz-hit），只有 `fs.readdir` 才走 libuv 的 `scandir` + `alphasort`
+//!    把名字排好（报告 §6.4 第 1 条说的是 `readdir`，曾经的注释把它当成了
+//!    `opendir`，于是这里多排了一次序 —— 那是错的）。Rust 的 `fs::read_dir`
+//!    同样是 getdents 原序，所以两边**天然同序**。
+//!    为什么排序是**真 bug**而不是「顺手对齐」：遍历顺序决定 `maxVisited` /
+//!    `maxMatches` 的**截断点**，排过序的截断点会落在另一批条目上，于是截断时
+//!    命中的集合与 JS 不是「顺序不同」而是「内容不同」。P2 的 `content.rs` 第 6 条
+//!    是同一个结论（那边一开始就没排，本文件照它改）。
+//! 9. 结果**仍然是有序的**：全部收完之后按 `sort_utf16`（UTF-16 码元序，等价于
+//!    JS 的 `Array.prototype.sort()`）排 `matches` / `dirs`。遍历顺序只影响**截断
+//!    到哪些条目**（第 8 条），不影响最终列表的顺序 —— 最终顺序由这一条统一负责。
+//!    Rust `String` 的 `Ord` 是 UTF-8 字节序，非 ASCII 上两者不同（U+FF01 与
+//!    U+1F600 这类就会翻面），所以必须显式按 UTF-16 排，且排序发生在换成 '/'
+//!    分隔符**之前**（JS 也是先 `sort()` 再 `normalize()`）。
 //! 10. 读不了的层整层跳过、不失败整次搜索（JS 的 `opendir(...).catch(() =>
 //!     undefined)`)。
+//! 11. **大小写折叠守卫（`fallback_required`）**：`to_lowercase()` 的表是随 Unicode
+//!    版本走的 —— 本机对拍发现 rustc 1.100 的表是 Unicode 16、Node 24 的 ICU 是
+//!    15.1，全码点有 **20 个**码点两侧折叠结果不同（U+A7DD / U+A7E2 / U+AB6C /
+//!    U+AB6D / U+1DF40 等，Rust 会折叠而 ICU 不折叠）。这会让含这些字符的文件名
+//!    在两侧命中集不同。判据与 `content.rs::fold_risky` 完全一致（同一份表事实，
+//!    只是这里作用在**文件名/查询串**上）：扫到「非 ASCII 且 `to_lowercase()`
+//!    不是它自己」的字符，就把整次 walk 判为**不可信** —— 清空结果、置
+//!    `fallback_required = true` + 原因，由 TS 侧 `src/fs-search.ts` 原样改跑
+//!    JS walk。**绝不允许把质量可疑的结果直接交给调用方。**
+//!
+//!    代价（明确接受）：含**非 ASCII 大写字母/带大小写映射字母**的文件名（`Ärger.txt`、
+//!    `ÜBUNG/`）会让该次搜索退回 JS —— 这类名字少见，用这一点点保守换「结果永不与
+//!    JS 分叉」。纯 ASCII、CJK、emoji、小写重音字母（`ärger.txt`）、全角无大小写
+//!    字符（`！`）两侧折叠都是恒等变换，不受影响，照常走原生。
 //!
 //! 为什么用**显式栈迭代**而不是递归：release profile 里 `panic = "abort"`（见
 //! Rust 工作区 Cargo.toml），深目录树递归栈溢出会直接 abort 掉整个 DSH host
@@ -138,10 +162,13 @@ struct State {
   max_visited: f64,
   max_matches: f64,
   truncated: bool,
+  /// 折叠守卫（文件头第 11 条）触发时的原因；`Some` = 这次 walk 的结果一律丢弃，
+  /// 由调用方改跑 JS。
+  fallback_reason: Option<&'static str>,
 }
 
-/// walk 的一层：目录自身路径 + 排好序的条目 + 下一个待处理下标 + 该目录的
-/// root 相对路径（'' 表示 root 本身）。
+/// walk 的一层：目录自身路径 + 该层的 `read_dir` 原序条目 + 下一个待处理下标 +
+/// 该目录的 root 相对路径（'' 表示 root 本身）。
 struct Frame {
   dir: PathBuf,
   entries: Vec<fs::DirEntry>,
@@ -164,7 +191,14 @@ fn name_walk(
       matches: Vec::new(),
       dirs: Vec::new(),
       truncated: false,
+      fallback_required: false,
+      fallback_reason: None,
     };
+  }
+  // 查询串自己就带「Rust 会折叠的非 ASCII 字符」：needle 的第一步折叠就可能与 JS
+  // 分叉，连树都不用走（文件头第 11 条）。
+  if fold_risky(query.trim()) {
+    return fallback_result(None, "query carries a non-ASCII case-folded character");
   }
   let path_needle = if has_separator(&needle) {
     Some(needle.replace('/', &SEP.to_string()))
@@ -182,16 +216,60 @@ fn name_walk(
     max_visited,
     max_matches,
     truncated: false,
+    fallback_reason: None,
   };
   walk(Path::new(root), &mut state);
-  // 先排序（用 SEP 拼的形态，和 JS 一致），再换成 '/' 出口。
+  // 折叠守卫命中：结果一律不返回（TS 侧改跑 JS walk），绝不把可疑结果交出去。
+  if let Some(reason) = state.fallback_reason {
+    return fallback_result(Some(state.truncated), reason);
+  }
+  // 先排序（用 SEP 拼的形态，和 JS 一致），再换成 '/' 出口。遍历顺序是 getdents
+  // 原序（第 8 条），最终顺序只由这里负责（第 9 条）。
   sort_utf16(&mut state.matches);
   sort_utf16(&mut state.dirs);
   NameWalkResult {
     matches: state.matches.iter().map(|path| normalize(path)).collect(),
     dirs: state.dirs.iter().map(|path| normalize(path)).collect(),
     truncated: state.truncated,
+    fallback_required: false,
+    fallback_reason: None,
   }
+}
+
+/// 「这次别用原生」的空结果：`matches` / `dirs` 一律清空（不留半份可疑结果），
+/// 只有 `fallback_required` + `fallback_reason` 说明原因。
+fn fallback_result(truncated: Option<bool>, reason: &str) -> NameWalkResult {
+  NameWalkResult {
+    matches: Vec::new(),
+    dirs: Vec::new(),
+    truncated: truncated.unwrap_or(false),
+    fallback_required: true,
+    fallback_reason: Some(reason.to_string()),
+  }
+}
+
+/// 单个字符是否**可能**在两侧的折叠表上给出不同结果：非 ASCII 且 `to_lowercase()`
+/// 不是它自己（判据与 `content.rs::fold_risky` 逐字相同，见文件头第 11 条）。
+fn fold_risky_char(ch: char) -> bool {
+  if ch.is_ascii() {
+    return false;
+  }
+  let mut lower = ch.to_lowercase();
+  match (lower.next(), lower.next()) {
+    // 一对一映射：映射到别的字符（多半是大写字母）才算风险
+    (Some(single), None) => single != ch,
+    // 零个或 2+ 个字符的映射：展开粒度在两张表里可能不同，一律算风险
+    _ => true,
+  }
+}
+
+/// 一段文本里是否有折叠表风险的字符。纯 ASCII 先走一次快速通道：绝大多数名字与
+/// 查询都落在这一支，不该为守卫付 `to_lowercase()` 的钱。
+fn fold_risky(text: &str) -> bool {
+  if text.is_ascii() {
+    return false;
+  }
+  text.chars().any(fold_risky_char)
 }
 
 /// 平台自己的分隔符：POSIX 只有 '/'，Windows 两种拼法都算（对齐
@@ -219,15 +297,15 @@ fn sort_utf16(paths: &mut [String]) {
   paths.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
 }
 
-/// 读一层并排序。`None` = 打不开（权限不足等）：调用方整层跳过，不失败整次
-/// 搜索，对齐 JS 的 `await opendir(dir).catch(() => undefined)`。
-fn read_sorted_level(dir: &Path) -> Option<Vec<fs::DirEntry>> {
+/// 读一层，**保持 getdents 原序**。`None` = 打不开（权限不足等）：调用方整层跳过，
+/// 不失败整次搜索，对齐 JS 的 `await opendir(dir).catch(() => undefined)`。
+///
+/// 这里**没有** `sort_by`，而且是永久性的：JS 用 `fs.opendir`（getdents 原序），
+/// 排了序会让 `maxVisited` / `maxMatches` 的截断点落到另一批条目上（文件头第 8 条）。
+/// 想「让结果稳定」请改出口的 `sort_utf16`，别在这里排。
+fn read_level(dir: &Path) -> Option<Vec<fs::DirEntry>> {
   let level = fs::read_dir(dir).ok()?;
-  let mut entries: Vec<fs::DirEntry> = level.filter_map(|item| item.ok()).collect();
-  // 必须显式排序：libuv 的 readdir 是 alphasort 后的字节序，Rust 的 read_dir
-  // 是 getdents 原序（见文件头第 8 条）。Unix 上 OsStr 的 Ord 就是字节比较。
-  entries.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-  Some(entries)
+  Some(level.filter_map(|item| item.ok()).collect())
 }
 
 /// 命中条目是否是**目录**（对齐 JS `isDirectoryEntry`）：真目录直接是；符号
@@ -252,7 +330,7 @@ fn is_directory_entry(path: &Path, file_type: fs::FileType) -> bool {
 /// 深度优先、前序遍历整棵树（与 JS 的递归 walk 顺序一致），用显式栈实现。
 fn walk(root: &Path, state: &mut State) {
   let mut stack: Vec<Frame> = Vec::new();
-  match read_sorted_level(root) {
+  match read_level(root) {
     Some(entries) => stack.push(Frame {
       dir: root.to_path_buf(),
       entries,
@@ -292,6 +370,15 @@ fn walk(root: &Path, state: &mut State) {
       stack.pop();
       continue;
     };
+
+    // 0) 折叠守卫（文件头第 11 条）：这个名字里出现「Rust 会折叠的非 ASCII 字符」，
+    //    说明这次的大小写不敏感匹配可能与本机 Node 的 ICU 给出不同命中集 —— 立刻
+    //    停，把整次 walk 判为不可信（结果一律不返回，TS 侧改跑 JS）。
+    //    放在预算之前：已经决定退 JS 了，再算 visited 没有意义。
+    if fold_risky(&name) {
+      state.fallback_reason = Some("a visited name carries a non-ASCII case-folded character");
+      break;
+    }
 
     // 2) 预算（在跳过名检查之前，见文件头第 2 条）。
     state.visited += 1;
@@ -340,7 +427,7 @@ fn walk(root: &Path, state: &mut State) {
     };
     if descend {
       let child_path = stack[top].dir.join(&name);
-      if let Some(entries) = read_sorted_level(&child_path) {
+      if let Some(entries) = read_level(&child_path) {
         stack.push(Frame {
           dir: child_path,
           entries,

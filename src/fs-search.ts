@@ -49,7 +49,9 @@
  * compiled addon and hands the whole tree to Rust when the exclude set is
  * expressible as literal names. It is a speed-up of THIS walk, not another
  * semantics: every failure (no `.node`, dlopen error, wildcard exclude,
- * native throw) returns undefined there and the JS body below runs unchanged,
+ * native throw, and the native side's own `fallbackRequired` guard — a name
+ * whose case folding cannot be proven equal across the two Unicode tables)
+ * returns undefined there and the JS body below runs unchanged,
  * so the result set is identical by construction — pinned by
  * tests/fs-search-native-parity.spec.ts.
  */
@@ -210,7 +212,13 @@ function literalExcludeNames(exclude: ExcludeTest | undefined): readonly string[
  *    exports the other capability, all cached inside the loader);
  * 2. the exclude set is expressible as literal names (see literalExcludeNames);
  * 3. a non-empty needle — an empty query is an empty result, not worth a trip
- *    across the N-API boundary.
+ *    across the N-API boundary;
+ * 4. the walk itself reports `fallbackRequired` — the native side found a reason
+ *    why ITS result could differ from this file's walk (today: the lowercase
+ *    guard for names carrying non-ASCII case mappings, see
+ *    `rust/crates/sidebar-native/src/walk.rs` head rule 11). Those results are
+ *    DISCARDED, never returned: a result we cannot prove equal to the JS walk is
+ *    not a fast path, it is a bug.
  *
  * A native throw is not retried: `disableNative()` kills the module for the rest
  * of the process, so one broken build costs one slow search instead of one per
@@ -235,6 +243,13 @@ async function searchFilesNative(root: string, query: string, opts: FsSearchOpti
     // `undefined` as a result list. Failing here drops into the catch below.
     if (!Array.isArray(walk?.matches) || !Array.isArray(walk.dirs) || typeof walk.truncated !== 'boolean') {
       throw new TypeError(`nameWalk returned an unexpected shape: ${Object.keys(walk ?? {}).join(',')}`)
+    }
+    // Fold guard (precondition 4): native says its own result may not equal the
+    // JS walk. Throw the results away and let the caller run the JS walk below —
+    // reporting a suspicious list would be worse than being slow.
+    if (walk.fallbackRequired === true) {
+      debugLog(`[dsh-search] native=fallback reason=${walk.fallbackReason ?? 'unspecified'} root=${relRoot(root)} query="${query.trim()}" ${(performance.now() - started).toFixed(0)}ms`)
+      return undefined
     }
     debugLog(`[dsh-search] engine=native root=${relRoot(root)} query="${query.trim()}" hits=${walk.matches.length} truncated=${walk.truncated} ${(performance.now() - started).toFixed(0)}ms`)
     return { matches: walk.matches, dirs: walk.dirs, truncated: walk.truncated }
@@ -262,11 +277,12 @@ async function searchFilesNative(root: string, query: string, opts: FsSearchOpti
  *  whole search).
  */
 export async function searchFilesPlain(root: string, query: string, opts: FsSearchOptions = {}): Promise<FsSearchResult> {
-  // Native first — an acceleration of THIS walk, gated on the three
-  // preconditions documented on searchFilesNative. `undefined` means "not this
-  // request": the unchanged JS walk below is the one and only fallback, so the
-  // two implementations can only ever differ by being wrong, which the parity
-  // spec forbids.
+  // Native first — an acceleration of THIS walk, gated on the preconditions
+  // documented on searchFilesNative (including the addon's own
+  // `fallbackRequired` guard). `undefined` means "not this request": the
+  // unchanged JS walk below is the one and only fallback, so the two
+  // implementations can only ever differ by being wrong, which the parity spec
+  // forbids.
   const nativeResult = await searchFilesNative(root, query, opts)
   if (nativeResult !== undefined) return nativeResult
   const needle = query.trim().toLowerCase()
