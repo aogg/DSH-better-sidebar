@@ -388,20 +388,53 @@ function gitQueueMaxConcurrentOf(getSettings: () => SidebarSettingsFace | undefi
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined
 }
 
+/** The logger subset the git queue needs: `ctx.logger`'s `info`/`warn`. */
+type GitQueueLogger = {
+  info?(message: string, ...args: unknown[]): void
+  warn?(message: string, ...args: unknown[]): void
+}
+
+/** Call one logger method WITH its receiver still attached. cordis's
+ *  `LoggerService` implements `info`/`warn`/`error`/`debug` as
+ *  `function (...args) { return this()[type](...args) }`, so a method torn off
+ *  the object (`logger?.warn`) throws `TypeError: this is not a function` the
+ *  moment it runs. That throw used to land inside the git queue's completion
+ *  callback (git-queue startSlot → its `.then`), where it rejected the queue's
+ *  own settle chain and took the WHOLE host process down, so this stays a
+ *  one-way side channel: a missing logger, a missing method and a throwing
+ *  method are all swallowed here (reported on stderr — never through the
+ *  logger that just failed) and can never decide whether a git job settles. */
+function logThroughReceiver(
+  logger: GitQueueLogger | undefined,
+  level: 'info' | 'warn',
+  message: string,
+  ...args: unknown[]
+): void {
+  if (logger === undefined) return
+  const method = level === 'warn' ? logger.warn : logger.info
+  if (typeof method !== 'function') return
+  try {
+    method.call(logger, message, ...args)
+  } catch (error) {
+    // 不能借用刚刚失败的 logger 记录：直接走 stderr，带上模块标签/日志等级/原因。
+    console.error('[dsh-better-sidebar] git queue log line dropped (logger.%s threw):', level, error)
+  }
+}
+
 /** Push the user's configured concurrency into the queue (clamped inside).
  *  Called at settings-face mount and again after every `settings.update`, so
  *  a change lands WITHOUT a host restart or a page reload. A missing logger
  *  keeps the queue's slow/timeout lines silent, never breaks the queue. */
-function applyGitQueueConfig(
+export function applyGitQueueConfig(
   getSettings: () => SidebarSettingsFace | undefined,
-  logger?: { info?(message: string, ...args: unknown[]): void; warn?(message: string, ...args: unknown[]): void },
+  logger?: GitQueueLogger,
 ): void {
   const raw = gitQueueMaxConcurrentOf(getSettings)
   const applied = configureGitQueue({
     ...(raw !== undefined ? { maxConcurrent: raw } : {}),
-    emit: (level, message) => { (level === 'warn' ? logger?.warn : logger?.info)?.('%s', message) },
+    emit: (level, message) => { logThroughReceiver(logger, level, '%s', message) },
   })
-  if (raw !== undefined) logger?.info?.('dsh-better-sidebar: git queue concurrency = %d', applied)
+  if (raw !== undefined) logThroughReceiver(logger, 'info', 'dsh-better-sidebar: git queue concurrency = %d', applied)
 }
 
 /**
