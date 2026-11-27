@@ -1,6 +1,6 @@
 # rust/ 原生模块说明（napi-rs）
 
-> 适用的代码版本：`99cd434`（`git log -1 --format=%h`）。代码还在动，你手上这份和这个 sha 差得越多，下面越要对着源码核一遍。
+> 适用的代码版本：`7aef657`（`git log -1 --format=%h`）。代码还在动，你手上这份和这个 sha 差得越多，下面越要对着源码核一遍。
 >
 > 这份文档写的是**仓库根 `rust/`** 这一套东西：怎么编、编出来放哪、怎么被加载、什么时候不用它、坏了怎么查。
 > 方案层面的取舍在 `docs/plans/2026-11-26-napi-rs-native-perf-plan.md`（下文简称「方案」），量化数据在
@@ -15,17 +15,19 @@
 
 | 能力 | 替掉谁 | 场景 | JS（改前） | 原生（改后） | 倍数 | 来源 |
 |---|---|---|---|---|---|---|
-| **P0** 文件名整树搜索 | `src/fs-search.ts` 的 `searchFilesPlain` 兜底 walk | tree100k，默认预算（`maxVisited` 10 万） | **311.73 ms** | **22.96 ms** | **13.6×** | 落地复测（提交 `bca34a1` 之后） |
-| P0 | 同上 | tree100k，预算放开走完整棵树 | 344.15 ms | 25.39 ms | 13.6× | 同上 |
-| P0 | 同上 | 本仓库（`node_modules` / `.git` 跳过，1 140 条目） | 9.94 ms | 0.55 ms | 17.9× | 同上 |
+| **P0** 文件名整树搜索 | `src/fs-search.ts` 的 `searchFilesPlain` 兜底 walk | tree100k，默认预算（`maxVisited` 10 万） | **294.87 ms** | **20.65 ms** | **14.3×** | 修复后复测（提交 `7aef657` 之后） |
+| P0 | 同上 | tree100k，预算放开走完整棵树 | 305.16 ms | 21.90 ms | 13.9× | 同上 |
+| P0 | 同上 | 本仓库（`node_modules` / `.git` 跳过，1 140 条目） | 9.94 ms | 0.55 ms | 17.9× | 落地复测（`bca34a1` 之后，未随 `7aef657` 重测） |
 | **P1** 宽目录层批量 compact 探测 | `src/fs-tree.ts` 的 `probeCompactRows` → `hasSingletonChild` | 一层 6 000 目录 + 4 000 文件，整层列举 | **307.83 ms** | **14.50 ms** | **21.2×** | 落地复测（提交 `352eb3a` 之后） |
 | P1 | 同上 | 同一层，只算探测那一段（剥掉父层 readdir） | 未单独测（整层的 307.83 减父层列举，推算） | **8.24 ms** | — | 同上 |
 | **P2** 内容搜索兜底遍历 | `src/fs-content-search.ts` 的 `searchContentPlain` | tree100k，默认预算（200 文件命中即停） | 2 237–2 671 ms | **32.6–90.5 ms** | **24.7–81.8×** | 落地复测（提交 `99cd434` 之后） |
 | P2 | 同上 | tree100k，四个预算全放开（读 105 213 个文件） | 15 985–22 669 ms | **168–565 ms** | **40.1–95.1×** | 同上 |
 
+P0 的数字在 `7aef657` 修复前后都测过：修前 tree100k 默认预算 311.73 → 22.96 ms（13.6×）、走完全树 344.15 → 25.39 ms（13.6×）；修后 294.87 → 20.65 ms（14.3×）、305.16 → 21.90 ms（13.9×）。**同量级、没有退化**——修的是截断点与折叠守卫的正确性，不是速度。
+
 **跨 N-API 边界的开销**（报告 §2，实测，不是推算）：空调用 **23.3 ns/次**；1 MB 字符串过边界 **0.15 ms/次**。这两条决定了一件事——**一次调用得摊薄一整车工作**，所以三件能力全是「一次调用处理整棵树 / 整层 / 整次搜索」，没有一个是「每行一次」或「每目录一次」。
 
-原型期的同口径数字（报告 §1.2 / §1.3 / §5.1）和上表同一个量级，差异来自机器状态与数据夹具不同，不是实现变了。
+更早的原型期数字（报告 §1.2 / §1.3 / §5.1）也在这个量级，差异来自机器状态与夹具不同，不是实现变了。
 
 **一句话说清边界：它只加速服务端（Node）侧，浏览器侧一点都碰不到。** 用户能感觉到的那部分卡顿——挂载时延 273–377 ms、扫 6 个 tab 的 longtask 84–100 ms、`client.js` 体积——全在浏览器（报告 §3.1 实测，与仓库 `docs/plans/2026-08-31-perf-optimization.md` §3 的真机基线一致）。原生模块对那张表零影响，别拿它当浏览器卡的解决方案。
 
@@ -45,7 +47,7 @@ rust/
 │       ├── build.rs            # 标准 napi-build::setup()，给 napi 的 sys crate 打链接参数
 │       └── src/
 │           ├── lib.rs          # 唯一对外导出面：name_walk / compact_probe / content_walk + 六个 wire 结构体
-│           ├── walk.rs         # 能力一：整树文件名 walk（P0），语义等价清单在文件头 10 条
+│           ├── walk.rs         # 能力一：整树文件名 walk（P0），语义等价清单在文件头 11 条
 │           ├── exclude.rs      # 排除名单：只做纯字面名字的精确比较（POSIX 区分大小写、Windows 不区分）
 │           ├── compact.rs      # 能力二：宽目录层批量 compact 探测（P1），std::thread 手写分段并行
 │           └── content.rs      # 能力三：内容搜索兜底遍历（P2），walker + N worker 流水线
@@ -123,7 +125,7 @@ pnpm native:install    # 或 node rust/scripts/copy-into-lib.mjs → lib/native/
 
 ### 加载器 `src/native/index.ts`
 
-候选路径按顺序试，**当前代码只有两条**（`src/native/index.ts:179-185`；任务书和旧占位稿写过「三条」，以代码为准）：
+候选路径按顺序试，**当前代码只有两条**（`src/native/index.ts:189-192`；任务书和旧占位稿写过「三条」，以代码为准）：
 
 1. `./native/<triple>/sidebar-native.node`（相对当前模块）——打包后等价于 `lib/native/<triple>/`，这是生产走的那条；
 2. `../../lib/native/<triple>/sidebar-native.node`——源码直跑（单测、基准直接 `import src/*.ts`）时从 `src/native/` 回到仓库根；打包后这条指向仓库外，`require` 失败后静默跳过。
@@ -163,6 +165,7 @@ pnpm native:install    # 或 node rust/scripts/copy-into-lib.mjs → lib/native/
 | `[dsh-sidebar] native=off triple=linux-x64-gnu（走 JS 实现）` | 所有候选都没成 |
 | `[dsh-sidebar] native 缺能力 nameWalk（仅该项走 JS）` | 模块在，但这个导出缺了；`compactProbe` / `contentWalk` 同理各一行 |
 | `[dsh-sidebar] native=disabled reason=nameWalk threw: ...（本进程后续走 JS 实现）` | 原生调用抛错，整模块停用 |
+| `[dsh-search] native=fallback reason=query carries a non-ASCII case-folded character ...` | 折叠守卫触发：这次 walk 原生拒绝负责，已改跑 JS（`7aef657` 起） |
 | `[dsh-search] engine=native root=... query="..." hits=N truncated=false 8ms` | **这一次**文件名搜索确实走了原生 |
 | `[dsh-search] content engine=native root=... query="..." files=N truncated=false ...` | 内容搜索走了原生 |
 | `[dsh-search] content engine=native-fallback ...（原生无法精确复刻，整次走 JS）` | 原生跑了但说「这次我复刻不了」，整次改跑 JS |
@@ -175,21 +178,21 @@ pnpm native:install    # 或 node rust/scripts/copy-into-lib.mjs → lib/native/
 
 一条一条列，命中任何一条就整次（整层、整次搜索）回 JS。**边界全在 TS 侧判**，Rust 不猜语法——它只做纯字面名字的精确比较。
 
-### P0 文件名整树搜索（`src/fs-search.ts:219` `searchFilesNative`）
+### P0 文件名整树搜索（`src/fs-search.ts:227` `searchFilesNative`）
 
 | 条件 | 回 JS 的情形 |
 |---|---|
 | 排除名单必须能表达成**纯字面名字** | 有 `*` / `?` 通配符、路径锚定、`**` 开头 → `literalExcludeNames()` 返回 `undefined` → 整个请求走 JS。裸 `ExcludeTest` 函数（拿不到 `wildcard` / `literalNames`）同理 |
 | 查询非空 | `query.trim() === ''` 直接走 JS（空查询是空结果，不值得跨一次边界） |
-| 名字里的非 ASCII 大小写折叠 | 见下 |
+| 文件名或查询串里出现「非 ASCII 且带大小写映射」的字符 | Rust 返回 `fallbackRequired: true`（结果清空、带 `fallbackReason`），`searchFilesNative` 丢弃这份结果，整次搜索退回 JS walk。触发例子：`Ärger.txt`、`ÜBUNG/`、西里尔/希腊大写目录名，或查询串本身是 `ÄRGER` |
 | 加载器 | `nativeNameWalk()` 返回 `null`（`.node` 缺 / dlopen 失败 / `DSH_SIDEBAR_NATIVE=0` / 旧产物没这个导出）→ 走 JS |
 | 最后还会检查返回值形状 | `matches` / `dirs` 不是数组、`truncated` 不是布尔 → 当抛错处理（停用 + 这次落回 JS） |
 
-第三条展开说，因为它不显眼但真实存在：Rust 侧用 `query.trim().to_lowercase()`，**不是** `to_ascii_lowercase`——`Ä` / `ß` 这类名字用 ASCII 折叠会和 JS 得到不同的命中集合。但两张折叠表随 Unicode 版本走：本机全码点对拍发现 rustc 1.100 的表是 Unicode 16、Node 的 ICU 是 15.1，**有 20 个码点不一致**（U+A7DD、U+A7E2、U+AB6C、U+AB6D、U+1DF40 起的几个 Latin Ext. 新字母：Rust 折叠、ICU 不折叠）。
+第三条展开说，因为它是 `7aef657` 修的第二个缺陷。Rust 侧用 `query.trim().to_lowercase()`（**不是** `to_ascii_lowercase`，那样 `Ä` / `ß` 会得到不同命中集），但折叠表随 Unicode 版本走：全码点对拍发现 rustc 1.100 的表是 **Unicode 16**、Node 24 的 ICU 是 **15.1**，有 **20 个码点折叠结果不同**（U+A7DD、U+A7E2、U+AB6C、U+AB6D、U+1DF40 起的几个 Latin Ext. 新字母：Rust 会折叠、ICU 不折叠）。
 
-**P0 这一支没有守卫**：`walk.rs` 直接用 Rust 的表折叠 needle 和名字，所以文件名里出现这 20 个码点之一、做的又是大小写不敏感的搜索时，命中集理论上可能与 JS 分叉——`content.rs` 的注释原话是「P0 的 `walk.rs` 名字匹配用同一张表、同一取舍」，即承认这个取舍、没加守卫。纯 ASCII 与**没有大小写映射**的字符（中文、emoji）两边完全一致，正常走原生。
+所以 `walk.rs` 加了一道守卫，判据与 `content.rs::fold_risky` 逐字相同（同一份表事实，只是这里作用在文件名与查询串上）：扫到「非 ASCII 且 `to_lowercase()` 不是它自己」的字符，就把整次 walk 判为**不可信**——清空 `matches` / `dirs`、置 `fallback_required = true` + 原因，由 `src/fs-search.ts` 原样改跑 JS walk，并打一行 `[dsh-search] native=fallback reason=...`。**宁可慢一次，也不把质量可疑的结果交出去**（测试里连「被 truncate 的这次」也不许交回）。
 
-> 写这份文档时（2026-11-27），工作区里另有会话正在给 P0 补这道守卫：`lib.rs` / `walk.rs` 加 `fallbackRequired` + `fallbackReason` 两个字段（判据与 `content.rs::fold_risky` 一致，作用在文件名与查询串上），`fs-search.ts` 收到 `true` 就丢弃原生结果改跑 JS，并打一行 `[dsh-search] native=fallback reason=...`。**你手上的代码如果已经有这两个字段，就以那份代码为准**，上面这段「没有守卫」不再成立。
+代价是明确的：这类名字少见，碰到就整次退回 JS。纯 ASCII、CJK、emoji、**小写**重音字母（`ärger.txt`）、全角无大小写字符（`！`）两侧折叠都是恒等变换，不受影响，照常走原生。
 
 ### P1 宽目录层批量 compact 探测（`src/fs-tree.ts:359` `probeCompactRows`）
 
@@ -255,7 +258,7 @@ compact 是侧边栏的一个显示标记：某目录只有一个有效子目录
 
 | 文件 | 守什么 | 用例数 |
 |---|---|---|
-| `tests/fs-search-native-parity.spec.ts` | P0。① 接线：什么情况下进原生、参数带什么（`literalNames`）、通配符/路径型/裸函数排除一律不调原生、空查询不跨边界；② 降级：`.node` 缺失、`DSH_SIDEBAR_NATIVE=0`、加载失败不重试、抛错后永久停用、返回值形状不对同等处理、三元组两份实现形状一致；③ 结果一致：非 ASCII 名字（含只在 UTF-16 序与 UTF-8 字节序下翻面的一对）、跳过名大小写变体、空目录、目录命中进 `dirs`、权限不可读目录、`maxVisited` 999/1000/1001 三个截断点、`maxMatches` 用光、字面排除名单、带分隔符的路径片段查询 | 18 |
+| `tests/fs-search-native-parity.spec.ts` | P0。① 接线：什么情况下进原生、参数带什么（`literalNames`）、通配符/路径型/裸函数排除一律不调原生、空查询不跨边界；② 降级：`.node` 缺失、`DSH_SIDEBAR_NATIVE=0`、加载失败不重试、抛错后永久停用、返回值形状不对同等处理、三元组两份实现形状一致；③ 结果一致：非 ASCII 名字（含只在 UTF-16 序与 UTF-8 字节序下翻面的一对）、跳过名大小写变体、空目录、目录命中进 `dirs`、权限不可读目录、`maxVisited` 999/1000/1001 三个截断点、`maxMatches` 用光、字面排除名单、带分隔符的路径片段查询；④ `7aef657` 的两个修复各有一组：**getdents 原序**（非字典序夹具 + `maxVisited` 5/6/7 + `maxMatches` 1/2/3，`skipIf` 掉原序等于字典序的机器）与**折叠守卫**（`Ärger.txt` / `ÜBUNG/` / 查询串触发、`fallbackRequired` 且结果为空、退 JS 后结果与纯 JS 一致、纯 ASCII/CJK/emoji/小写重音不误伤） | 24 |
 | `tests/fs-tree-native-compact.spec.ts` | P1。① 逐行等价：空目录、唯一文件、唯一目录、两个子项、唯一子项是符号链接、唯一子项是隐藏项、唯一子项被排除名单命中、隐藏项+正常子项、不可读目录；② 阈值：目录行 < 64 时原生一次都不被调用（假模块计数），≥ 64 时正好一次；③ 降级：原生抛错 → 停用 + 本层结果与 JS 一致 + 之后不再摸原生；④ 读不了的路径单条返回 `false`，绝不抛 | 5 |
 | `tests/fs-content-search-native-parity.spec.ts` | P2。闸门与降级（环境变量未设时原生一次都不被调用、八条前置条件逐条验证、`fallback=true` 时整次换 JS、抛错/坏形状永久停用、孤立代理项不进原生）、主夹具逐字段相等且每次都真的调了一次原生、UTF-16 排序（`😀` 在 `Ａ` 之前，UTF-8 字节序会反过来）、上下文头尾不足两行、`maxVisited` 文件被数两次的截断点、512 KiB 整文件跳过、8 KiB NUL 嗅探、GBK/UTF-16LE 有损解码、折叠守卫、`count` 是真实总数与 `truncated` 的语义 | 25 |
 
@@ -276,7 +279,15 @@ compact 是侧边栏的一个显示标记：某目录只有一个有效子目录
 
 对齐上真实踩过的坑（改 Rust 前先读）：`split(/\r\n|\n|\r/)` 末尾留一个空元素要 pop 一次；内容搜索的 `visited` **文件被数两次**（walk 循环一次 + `scanFile` 一次），少一次截断点就错；排序口径上，JS 的 `Array.sort()` 是 UTF-16 码元序、Rust `String` 的 `Ord` 是 UTF-8 字节序，非 ASCII 名字上会翻面，所以出口显式按 UTF-16 排。
 
-还有一个**正在被推翻的旧结论**，值得单独写：早先的注释（依据报告 §6.4 第 1 条）说 `fs.readdir` 在返回前按 libuv `scandir` + `alphasort` 排过序，于是 HEAD 的 `walk.rs` 每层也显式按字节排了一遍。但那句话说的是 `readdir`；`searchFilesPlain` 用的是 `opendir`，它的迭代器吐的是 **getdents（Linux 读目录内容的系统调用）原序**（实测：同一层按 zz/aa/mm/BB 创建，`opendir` 给 zz/aa/mm/BB，`readdir` 给 BB/aa/mm/zz）。遍历顺序决定 `maxVisited` / `maxMatches` 截到哪些条目，多排这一次会把截断点挪到另一批条目上——不是顺序不同，是**内容不同**。P2 的 `content.rs` 从第一天就没排（文件头第 6 条写清了为什么）。工作区里已有改动在去掉 HEAD 的这次排序，写新代码照 `content.rs` 的口径来。
+### 遍历顺序：必须是 getdents 原序（`7aef657` 修的坑）
+
+`walk.rs` **绝不给每层的条目排序**。理由不是风格，是正确性：
+
+- JS 那边是 `for await (const dirent of await opendir(dir))`——`fs.opendir` 的迭代器直接吐内核 **getdents（Linux 读目录内容的系统调用）原序**；只有 `fs.readdir` 才走 libuv 的 `scandir` + `alphasort` 把名字排好。早先的注释拿 `readdir` 的行为去对齐 `opendir`，于是多排了一次序，那是错的。Rust 的 `fs::read_dir` 同样是 getdents 原序，两边**天然同序**，什么都不用做。
+- 排序会挪动 `maxVisited` / `maxMatches` 的**截断点**：截断时命中的是**另一批条目**，不是顺序不同，是内容不同。预算一开满（不截断）就看不出来，所以拿默认预算测才瞒得住。
+- 最终结果**仍然有序**：全部收完之后由出口 `sort_utf16` 按 UTF-16 码元序排 `matches` / `dirs`（等价于 JS 的 `Array.prototype.sort()`），排序发生在换 `/` 分隔符之前。遍历顺序只决定「截到哪些条目」，不决定输出顺序。
+
+**验证方式**（`tests/fs-search-native-parity.spec.ts` 里那块 `describe.skipIf(!GETDENTS_UNORDERED)`）：造一个非字典序夹具，按 `zz-hit` → `mid-hit.txt` → `mm-hit` → `aa-hit` 创建（字典序恰好是反的），共 9 个条目全部含 `hit`；然后在 `maxVisited` 5 / 6 / 7 与 `maxMatches` 1 / 2 / 3 六个预算点上逐元素比对 `matches` / `dirs` / `truncated`。**用旧 `.node` 先跑，确实红了 4 条**（两个用例 × 各自的预算循环）；换成修好的产物后整组全绿。这个「先红后绿」是这两个缺陷唯一靠谱的证据，改排序逻辑时务必重跑一遍。
 
 ---
 
@@ -299,7 +310,8 @@ compact 是侧边栏的一个显示标记：某目录只有一个有效子目录
 ## 10. 已知限制与未做的事
 
 - **P2 默认关闭**，且正则查询、include 通配、变更集过滤（`gitFiles`）、任何非字面排除一律不进原生。风险最高的一件，收益只在 rg 缺失/损坏/超时的机器上才有——rg 正常时这条路径根本走不到。
-- **非 ASCII 大小写折叠**：P2 有守卫（扫到「Rust 会折叠的非 ASCII 字符」整次退 JS），P0 **没有守卫**——文件名里出现那 20 个折叠表分歧码点、又做大小写不敏感搜索时，命中集理论上可能与 JS 分叉。这是 P0 明写的取舍，不是遗漏。Rust 1.100 的折叠表是 Unicode 16、Node 的 ICU 是 15.1。中文这类无大小写映射的字符两边一致，不受影响。
+- **含非 ASCII 大写（或任何带大小写映射的非 ASCII 字符）名字的仓库，那一次搜索退回 JavaScript**。P0 的折叠守卫判据是「非 ASCII 且 `to_lowercase()` 不是它自己」，扫到就整次走 JS（Rust 1.100 的表是 Unicode 16、Node 的 ICU 是 15.1，20 个码点不一致），代价是这类目录树完全不享受 P0 加速。有留痕：`[dsh-search] native=fallback reason=...`。P2 用同一套判据（`content.rs::fold_risky`）。
+- **Windows NTFS 上那两条「原序 ≠ 字典序」的 parity 用例会整块 skip**。NTFS 目录索引本身就是名字序，`fs.opendir` 返回的已经不是 getdents 原序，夹具证明不了「不能排序」，与其留一条看着绿、其实什么都没钉住的用例，不如 skip——写法与符号链接那几条的 `canSymlink` 同惯例（`describe.skipIf(!GETDENTS_UNORDERED)`）。所以「遍历顺序」这个修法在 Linux/macOS 上有测试兜着，在 Windows 上只能靠代码审查。
 - **线程上限 8**。实测拐点：6k4k 那一层 4/8/16 线程是 13.84 / 14.77 / 15.73 ms，8 以上撞的是文件系统元数据吞吐上限，多出来的线程只多付栈和调度。
 - **compact 阈值 64**。目录行少于 64 不起原生调用。所以普通项目的层**没有加速**——6 000 行是极端形态，不是日常形态（报告 §7 第 8 条，推算）。
 - **以 root 运行时，「不可读目录」这个用例测不出真的 EACCES**。root 能读 000 权限的目录，测试里那条只保证「两侧一致、不因此分叉」，不等于验证了权限降级路径。要真验得用非 root 用户跑。
