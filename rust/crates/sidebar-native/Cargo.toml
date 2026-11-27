@@ -2,7 +2,7 @@
 name = "sidebar-native"
 version = "0.1.0"
 edition = "2021"
-description = "DSH-better-sidebar 的 host 侧原生加速（napi-rs）：本轮只含整树文件名 walk"
+description = "DSH-better-sidebar 的 host 侧原生加速（napi-rs）：整树文件名 walk + 宽目录层批量 compact 探测"
 license = "MIT"
 publish = false
 

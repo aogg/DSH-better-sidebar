@@ -13,8 +13,27 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createProbeGate, listDirectory, type ProbeGate } from '../src/fs-tree.ts'
+import { resetNativeForTest } from '../src/native/index.ts'
+
+/**
+ * These cases assert the JS probe accounting, so pin native OFF for the file:
+ * the P1 native batch (`compactProbe`) is one call that does not touch the
+ * event loop or the 32-wide JS pool, so it spends NO gate slot (see the
+ * accounting comment in `src/fs-tree.ts`). Its own threshold
+ * (`NATIVE_COMPACT_MIN_DIRS = 64`) already keeps these tiny levels on the JS
+ * path, but the assertion must not depend on a threshold constant — the
+ * budget contract being proved here is the JS one.
+ */
+beforeAll(() => {
+  process.env.DSH_SIDEBAR_NATIVE = '0'
+  resetNativeForTest()
+})
+afterAll(() => {
+  delete process.env.DSH_SIDEBAR_NATIVE
+  resetNativeForTest()
+})
 
 /** A gate that only COUNTS acquisitions: it bounds nothing of its own, so the
  *  count it reports is exactly the probes the caller routed through it. */

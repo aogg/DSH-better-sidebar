@@ -5,8 +5,8 @@
 //!
 //! | Rust 导出 | JS 名字 | 状态 |
 //! |---|---|---|
-//! | `name_walk` | `nameWalk` | **P0，本轮实现/导出**（整树文件名 walk） |
-//! | `compact_probe` | `compactProbe` | P1，本轮**不导出**（loader 只校验 `nameWalk`） |
+//! | `name_walk` | `nameWalk` | **P0**（整树文件名 walk） |
+//! | `compact_probe` | `compactProbe` | **P1，本轮实现/导出**（宽目录层的批量 compact 探测） |
 //! | `content_walk` | `contentWalk` | P2，本轮不做 |
 //!
 //! 为什么是 `AsyncTask`：10 万条目整树实测 22.52 ms（报告 §1.2），同步导出会
@@ -15,6 +15,7 @@
 #[macro_use]
 extern crate napi_derive;
 
+mod compact;
 mod exclude;
 mod walk;
 
@@ -52,4 +53,24 @@ pub fn name_walk(
     max_matches,
     exclude_names,
   ))
+}
+
+/// 宽目录层的批量 compact 探测：`src/fs-tree.ts:325 probeCompactRows` →
+/// `:342 hasSingletonChild` 的等价实现（语义逐条列在 compact.rs 文件头）。
+///
+/// 一次调用处理整层目录路径，返回**与入参下标严格对应**的布尔数组。为什么
+/// 必须是批量而不是「每条路径一次」：单次 N-API 边界成本实测 23.3 ns（报告
+/// §2），6 000 次单独调用是 0.14 ms —— 相比 7.96 ms 的探测本身不算多，但每次
+/// 调用都会各起一批线程、各排一次队；摊薄成一次调用是 32× 收益的前提。
+///
+/// `threads` 用 `u32`（不是 f64）：它只可能是正整数，Rust 侧再 clamp 到
+/// `1..=compact::MAX_THREADS`。负数/NaN 会在这里直接变成类型错误 → 抛给 JS →
+/// 调用方 `disableNative()` 落回 JS，不会静默算出一个奇怪的结果。
+#[napi(ts_return_type = "Promise<boolean[]>")]
+pub fn compact_probe(
+  paths: Vec<String>,
+  exclude_names: Vec<String>,
+  threads: u32,
+) -> AsyncTask<compact::CompactProbeTask> {
+  AsyncTask::new(compact::CompactProbeTask::new(paths, exclude_names, threads))
 }

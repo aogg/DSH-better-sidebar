@@ -18,9 +18,11 @@
  */
 import { opendir, readdir, stat } from 'node:fs/promises'
 import type { Dir, Dirent } from 'node:fs'
+import { availableParallelism } from 'node:os'
 import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
 import { SidebarError } from './wire.ts'
 import type { ExcludeMatcher } from './exclude-patterns.ts'
+import { disableNative, nativeCompactProbe } from './native/index.ts'
 
 /** One explorer row. */
 export interface SidebarFsEntry {
@@ -312,6 +314,33 @@ async function probeSymlinkTargets(rows: SidebarFsEntry[], gate?: ProbeGate, con
 const COMPACT_PROBE_CONCURRENCY = 32
 
 /**
+ * 目录行少于此值时**不**起原生调用。
+ *
+ * 普通项目的一层通常只有几十个目录行（报告 §7 第 8 条，推算）：6 000 行的
+ * 极端层 JS 要 262 ms、原生 15 ms，而 100 行左右只省几十微秒 —— 为这点收益
+ * 多付一次跨 N-API 边界的调用（Promise 投递 + 线程起停）不划算。阈值取 64：
+ * 宽层（大仓顶层、node_modules 平铺层）才值得走原生。
+ */
+const NATIVE_COMPACT_MIN_DIRS = 64
+
+/**
+ * 原生 compact 的线程数：实测 4 / 8 / 16 线程是整个 6k4k 层的 13.84 / 14.77 /
+ * 15.73 ms（报告 §5.1），8 是拐点；Rust 侧同样硬顶 8（第二道保险）。
+ */
+const NATIVE_COMPACT_THREADS = Math.min(8, availableParallelism())
+
+/**
+ * 原生 compact 能复现的排除名单：纯字面名字（与 `src/fs-search.ts:194` 的
+ * `literalExcludeNames` 逐条同口径）。`undefined` = 这份名单表达不了，整层退回
+ * JS —— 原生侧只做精确名字比较，不能猜通配符/路径锚定的语义。
+ */
+function literalExcludeNames(exclude: ExcludeMatcher | undefined): readonly string[] | undefined {
+  if (exclude === undefined) return []
+  if (exclude.wildcard !== false || !Array.isArray(exclude.literalNames)) return undefined
+  return exclude.literalNames
+}
+
+/**
  * Mark each directory row whose contents are EXACTLY one non-symlink child
  * (`compact`), so the explorer can fold singleton chains into one breadcrumb
  * row. The terminal link (sole FILE child) is marked too: the client
@@ -321,8 +350,49 @@ const COMPACT_PROBE_CONCURRENCY = 32
  * {@link ProbeGate} also keeps a whole batch's levels within one probe budget.
  * Probe failures (unreadable child level) leave the row unmarked — it simply
  * does not fold.
+ *
+ * Two paths, same answer: a WIDE level (≥ {@link NATIVE_COMPACT_MIN_DIRS} dir
+ * rows) goes through the native batch probe in one call, everything else — and
+ * the whole request whenever native is unavailable or throws — runs the JS
+ * loop below verbatim.
  */
 async function probeCompactRows(rows: SidebarFsEntry[], exclude?: ExcludeMatcher, gate?: ProbeGate, concurrency = COMPACT_PROBE_CONCURRENCY): Promise<void> {
+  // ── Native batch branch (P1) ──────────────────────────────────────────────
+  //
+  // ProbeGate accounting, deliberately changed here: the native batch does NOT
+  // spend gate slots. The gate bounds how many filesystem probes ONE request
+  // has in flight; this batch runs none on the JS side — it hands the whole
+  // level to one Rust call that fans out on its own threads and does not touch
+  // the event loop or the 32-wide JS pool. There is no concurrency to bound
+  // here, so calling `runProbe(gate, …)` would only burn budget for nothing.
+  // The JS loop below still spends exactly one slot per probe, so
+  // tests/fs-tree-probe-gate.spec.ts keeps its full strength with native off.
+  const compactProbe = nativeCompactProbe()
+  if (compactProbe !== null) {
+    const literalNames = literalExcludeNames(exclude)
+    if (literalNames !== undefined) {
+      const dirRows = rows.filter(row => row.isDir && !row.broken)
+      if (dirRows.length >= NATIVE_COMPACT_MIN_DIRS) {
+        try {
+          const verdicts = await compactProbe(dirRows.map(row => row.path), literalNames, NATIVE_COMPACT_THREADS)
+          // Shape guard: a half-initialized addon (or a length mismatch) must
+          // be treated as a throw and fall through to the JS loop — never
+          // applied by index, which would mark the wrong rows.
+          if (!Array.isArray(verdicts) || verdicts.length !== dirRows.length) {
+            throw new TypeError(`compactProbe returned ${Array.isArray(verdicts) ? `${verdicts.length} verdicts` : typeof verdicts} for ${dirRows.length} paths`)
+          }
+          for (let index = 0; index < dirRows.length; index += 1) {
+            if (verdicts[index] === true) dirRows[index]!.compact = true
+          }
+          return
+        } catch (error) {
+          // A broken addon costs one slow level, never a wrong tree: disable it
+          // for the process and let this very level run the JS loop.
+          disableNative(`compactProbe threw: ${String(error)}`)
+        }
+      }
+    }
+  }
   await forEachRow(rows, concurrency, async (row) => {
     if (!row.isDir || row.broken) return
     if (await runProbe(gate, () => hasSingletonChild(row.path, exclude))) row.compact = true

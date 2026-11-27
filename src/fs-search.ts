@@ -58,7 +58,7 @@ import { opendir, stat } from 'node:fs/promises'
 import { isAbsolute, join, sep } from 'node:path'
 import { homedir } from 'node:os'
 import type { ExcludeMatcher, ExcludeTest } from './exclude-patterns.ts'
-import { disableNative, nativeSidebar } from './native/index.ts'
+import { disableNative, nativeNameWalk } from './native/index.ts'
 import { resolveTarget } from './path-security.ts'
 import { SKIP_DIR_NAMES, runEngine, usableEngines } from './search-engines.ts'
 import { debugLog } from './search-debug.ts'
@@ -205,8 +205,9 @@ function literalExcludeNames(exclude: ExcludeTest | undefined): readonly string[
  * implementation of the same walk, never a different answer.
  *
  * Preconditions, each one falling back to JS:
- * 1. a loaded addon (`nativeSidebar()`; covers `.node` missing / dlopen failure /
- *    `DSH_SIDEBAR_NATIVE=0`, all cached inside the loader);
+ * 1. the loaded addon's `nameWalk` capability (`nativeNameWalk()`; covers `.node`
+ *    missing / dlopen failure / `DSH_SIDEBAR_NATIVE=0` / an addon that only
+ *    exports the other capability, all cached inside the loader);
  * 2. the exclude set is expressible as literal names (see literalExcludeNames);
  * 3. a non-empty needle — an empty query is an empty result, not worth a trip
  *    across the N-API boundary.
@@ -217,13 +218,13 @@ function literalExcludeNames(exclude: ExcludeTest | undefined): readonly string[
  */
 async function searchFilesNative(root: string, query: string, opts: FsSearchOptions): Promise<FsSearchResult | undefined> {
   if (query.trim() === '') return undefined
-  const native = nativeSidebar()
-  if (native === null) return undefined
+  const nameWalk = nativeNameWalk()
+  if (nameWalk === null) return undefined
   const literalNames = literalExcludeNames(opts.exclude)
   if (literalNames === undefined) return undefined
   const started = performance.now()
   try {
-    const walk = await native.nameWalk(
+    const walk = await nameWalk(
       root,
       query,
       opts.maxVisited ?? DEFAULT_MAX_VISITED,

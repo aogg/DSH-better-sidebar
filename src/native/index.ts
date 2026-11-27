@@ -48,12 +48,34 @@ export interface NativeSidebar {
     maxMatches: number,
     excludeNames: readonly string[],
   ): Promise<NativeNameWalk>
-  // P1 占位（本轮 Rust 未导出，loader 也因此不校验它）：
-  // compactProbe(paths: readonly string[], threads: number): Promise<boolean[]>
+  /**
+   * 宽目录层的批量 compact 探测（Rust `compact_probe`，AsyncTask）：
+   * `paths` 是一次列举里所有 `isDir && !broken` 的行，返回与入参**下标严格
+   * 对应**的布尔数组（`true` = 该目录恰好一个有效子项，见 `src/fs-tree.ts` 的
+   * `hasSingletonChild`）。`threads` 由调用方给（Rust 侧再 clamp 到 8）。
+   */
+  compactProbe(
+    paths: readonly string[],
+    excludeNames: readonly string[],
+    threads: number,
+  ): Promise<boolean[]>
 }
 
-/** `undefined` = 还没试过；`null` = 试过且不可用（进程内永久降级，不重试）。 */
-let cached: NativeSidebar | null | undefined
+/**
+ * 已 require 到的模块（本进程只解析一次）；`undefined` = 还没试过，
+ * `null` = 试过且整个不可用（不重试）。
+ *
+ * 类型是 `Partial`：一个只导出了其中一个能力的旧产物（例如 P0 那版 `.node`）
+ * 也是合法输入 —— 缺哪个能力只让**那一个**调用点降级，不能连累另一个。
+ */
+let loaded: Partial<NativeSidebar> | null | undefined
+
+/**
+ * 每个能力**各自**的可用性缓存：`undefined` = 还没问过；`null` = 已验证不可用；
+ * 函数 = 可用。拆分理由见 {@link disableNative} 上方与 {@link nativeNameWalk}。
+ */
+let cachedNameWalk: NativeSidebar['nameWalk'] | null | undefined
+let cachedCompactProbe: NativeSidebar['compactProbe'] | null | undefined
 
 /** 单测注入的候选路径（`undefined` = 用默认候选表）。见 `setNativeCandidatesForTest`。 */
 let candidateOverride: string[] | undefined
@@ -90,7 +112,11 @@ function candidates(triple: string): string[] {
   ]
 }
 
-function tryLoad(): NativeSidebar | null {
+/**
+ * 加载模块本身（只跑一次，结果缓存在 {@link loaded}）。
+ * @returns 至少导出了一个原生能力的模块，或 `null`。
+ */
+function loadModule(): Partial<NativeSidebar> | null {
   // 明确的一键关停：线上出问题时改环境变量即可，不必回滚包。
   if (process.env.DSH_SIDEBAR_NATIVE === '0') {
     debugLog('[dsh-sidebar] native=off（DSH_SIDEBAR_NATIVE=0，显式关闭）')
@@ -100,13 +126,18 @@ function tryLoad(): NativeSidebar | null {
   const require = createRequire(import.meta.url)
   for (const spec of candidates(triple)) {
     try {
-      const loaded = require(spec) as Partial<NativeSidebar>
-      // P1 加了 compactProbe 之后，这里的校验要跟着加一条。
-      if (typeof loaded.nameWalk === 'function') {
-        debugLog(`[dsh-sidebar] native=on triple=${triple} path=${spec}`)
-        return loaded as NativeSidebar
+      const module = require(spec) as Partial<NativeSidebar>
+      // 我们随包发布的那一版应当**两个能力都在**：这是对产物的可用性校验。
+      // 但校验结果按能力分别记（见 cachedNameWalk / cachedCompactProbe）：
+      // 一个只有 nameWalk 的旧产物不该让整树搜索一起失效 —— 那不是「原生坏
+      // 了」，只是「这个产物少了一个能力」，各降各的。
+      const hasNameWalk = typeof module.nameWalk === 'function'
+      const hasCompactProbe = typeof module.compactProbe === 'function'
+      if (hasNameWalk || hasCompactProbe) {
+        debugLog(`[dsh-sidebar] native=on triple=${triple} path=${spec} nameWalk=${hasNameWalk ? 'on' : 'off'} compactProbe=${hasCompactProbe ? 'on' : 'off'}`)
+        return module
       }
-      debugLog(`[dsh-sidebar] native 候选缺 nameWalk path=${spec}（跳过）`)
+      debugLog(`[dsh-sidebar] native 候选缺 nameWalk 与 compactProbe path=${spec}（跳过）`)
     } catch (error) {
       // 这一条不存在或 dlopen 失败：记录原因后试下一条。
       // 这里必须吞掉异常 —— loader 的契约就是「拿不到返回 null」，把 dlopen 的
@@ -118,30 +149,79 @@ function tryLoad(): NativeSidebar | null {
   return null
 }
 
-/** 取原生模块；没有就返回 `null`。首次调用之后结果被缓存，失败也只试一次。 */
-export function nativeSidebar(): NativeSidebar | null {
-  if (cached === undefined) cached = tryLoad()
-  return cached
+/** 取（并缓存）已加载的模块。 */
+function moduleOf(): Partial<NativeSidebar> | null {
+  if (loaded === undefined) loaded = loadModule()
+  return loaded
 }
 
 /**
- * 永久停用原生模块（本进程内不再重试）：原生调用抛错时由调用点调用。
- * 该次请求由调用方原样落回 JS 实现；后续请求连 `tryLoad` 都不会再走。
+ * 取 `nameWalk` 能力；不可用返回 `null`（调用方原样走 JS）。
+ *
+ * 为什么按能力分别缓存：`.node` 只 dlopen 一次，但「导出面缺哪个函数」是逐能力
+ * 的事实。分能力缓存让「缺 compactProbe」只让 compact 那条路径降级，nameWalk
+ * 照常可用 —— 用整模块粒度会让一个旧产物把两条路径一起拖回 JS。
+ */
+export function nativeNameWalk(): NativeSidebar['nameWalk'] | null {
+  if (cachedNameWalk !== undefined) return cachedNameWalk
+  const module = moduleOf()
+  const found = module !== null && typeof module.nameWalk === 'function' ? module.nameWalk : null
+  if (found === null && module !== null) debugLog('[dsh-sidebar] native 缺能力 nameWalk（仅该项走 JS）')
+  cachedNameWalk = found
+  return found
+}
+
+/** 取 `compactProbe` 能力；不可用返回 `null`（调用方原样走 JS 的逐行探测）。 */
+export function nativeCompactProbe(): NativeSidebar['compactProbe'] | null {
+  if (cachedCompactProbe !== undefined) return cachedCompactProbe
+  const module = moduleOf()
+  const found = module !== null && typeof module.compactProbe === 'function' ? module.compactProbe : null
+  if (found === null && module !== null) debugLog('[dsh-sidebar] native 缺能力 compactProbe（仅该项走 JS）')
+  cachedCompactProbe = found
+  return found
+}
+
+/**
+ * 完整可用的原生模块：**两个能力都在**才返回，否则 `null`。
+ *
+ * 生产调用点用 {@link nativeNameWalk} / {@link nativeCompactProbe} 拿单个能力
+ * （那个粒度不会因为另一个能力缺失而失效）；这个函数保留给「要整个模块」的
+ * 单测与诊断场景。
+ */
+export function nativeSidebar(): NativeSidebar | null {
+  const nameWalk = nativeNameWalk()
+  const compactProbe = nativeCompactProbe()
+  if (nameWalk === null || compactProbe === null) return null
+  return { nameWalk, compactProbe }
+}
+
+/**
+ * 永久停用原生模块（本进程内不再重试）：任何一次原生调用抛错时由调用点调用。
+ * 该次请求由调用方原样落回 JS 实现；后续请求连 `require` 都不会再走。
+ *
+ * 停用是**整个模块**粒度，不是逐能力：一次抛错说明这个产物在这台机器上不可
+ * 信（ABI、内存、参数…），逐能力重试只会把同一个错按能力数量再撞一遍。这也
+ * 保证了「一个坏产物只付一次慢查询」。
  */
 export function disableNative(reason: string): void {
-  // cached 已经是 null 就什么都不做：避免每次请求都刷同一行日志。
-  if (cached !== null) debugLog(`[dsh-sidebar] native=disabled reason=${reason}（本进程后续走 JS 实现）`)
-  cached = null
+  // 已经全停了就什么都不做：避免每次请求都刷同一行日志。
+  const already = loaded === null && cachedNameWalk === null && cachedCompactProbe === null
+  if (!already) debugLog(`[dsh-sidebar] native=disabled reason=${reason}（本进程后续走 JS 实现）`)
+  loaded = null
+  cachedNameWalk = null
+  cachedCompactProbe = null
 }
 
 /** 复位缓存（单测用：模拟「有没有 .node」两种世界）。候选路径保持不动。 */
 export function resetNativeForTest(): void {
-  cached = undefined
+  loaded = undefined
+  cachedNameWalk = undefined
+  cachedCompactProbe = undefined
 }
 
 /**
  * 单测注入候选路径（`undefined` 恢复默认候选表）。用来构造「产物在 / 产物缺失」
- * 两种世界，同时仍然走真实的 `require` + `tryLoad` 路径。
+ * 两种世界，同时仍然走真实的 `require` + `loadModule` 路径。
  */
 export function setNativeCandidatesForTest(paths: string[] | undefined): void {
   candidateOverride = paths
