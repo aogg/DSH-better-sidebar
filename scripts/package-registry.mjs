@@ -45,6 +45,8 @@ const files = [
   'lib/client-terminal.js.map',
   'lib/client-files.js',
   'lib/client-files.js.map',
+  'lib/client-changes.js',
+  'lib/client-changes.js.map',
   'README.md',
   'LICENSE',
 ]

@@ -20,7 +20,16 @@ import { useGitDiffTarget } from './diff/use-git-diff.ts'
 import { t } from './locales.ts'
 import css from './sidebar.module.css'
 
-export function DiffTab(props: { sessionId: string; cwd: string | undefined; diff: SidebarDiffRef }) {
+/** What the diff tab renders — exported as a type so the lazy chunk stub
+ *  (changes-lazy.tsx) can declare the same shape without importing this
+ *  module (which would pull the diff stack into the core bundle). */
+export interface DiffTabProps {
+  sessionId: string
+  cwd: string | undefined
+  diff: SidebarDiffRef
+}
+
+export function DiffTab(props: DiffTabProps) {
   const { sessionId, cwd, diff } = props
   const scope = useMemo<SessionScope>(() => ({ sessionId, cwd }), [sessionId, cwd])
   const { loading, error, diffText, untracked, refresh, resolveFold } = useGitDiffTarget(diff, scope)

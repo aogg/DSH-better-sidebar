@@ -47,8 +47,8 @@ import { SearchView } from '../SearchView.tsx'
 import { LazyEditorHost } from '../files-lazy.tsx'
 import { OpenWithSettings } from '../open-with-settings.tsx'
 import { CommitModelSettings } from '../changes/CommitModelSettings.tsx'
-import { ChangesTab, opCountOf } from '../changes/ChangesTab.tsx'
-import { DiffTab } from '../DiffTab.tsx'
+import { opCountOf } from '../changes/op-counts.ts'
+import { LazyChangesTab, LazyDiffTab } from '../changes-lazy.tsx'
 import { SettingsPage } from '../SettingsPage.tsx'
 import { SubagentView } from '../SubagentView.tsx'
 import { consumeSidechatSeed, SideChatView, sidechatThreadIdOf } from '../SideChatView.tsx'
@@ -229,15 +229,12 @@ export function builtinTabs(ctx: Context): readonly TabDescriptor[] {
         const count = opCountOf(scope.sessionId)
         return count === undefined || count === 0 ? null : count
       },
-      component: ({ ctx, store, scope, tab, visible, onOpenDiff }) => (
-        <ChangesTab
-          ctx={ctx}
-          store={store}
-          scope={scope}
-          tab={tab}
-          visible={visible}
-          onOpenFile={(path) => { openSidebarFile(ctx, scope.sessionId, path) }}
-          onOpenDiff={onOpenDiff}
+      // The page itself lives in the `changes` lazy chunk; only the badge
+      // (opCountOf, a shared page-global map) stays in the core bundle.
+      component: (props) => (
+        <LazyChangesTab
+          {...props}
+          onOpenFile={(path) => { openSidebarFile(props.ctx, props.scope.sessionId, path) }}
         />
       ),
     },
@@ -581,9 +578,10 @@ export function builtinTabs(ctx: Context): readonly TabDescriptor[] {
       order: -1,
       hidden: true,
       dedupeKey: (tab) => tab.id,
+      // Same chunk as the changes page it opens from.
       component: ({ scope, tab }) => (
         tab.diff === undefined ? null
-          : <DiffTab sessionId={scope.sessionId} cwd={scope.cwd} diff={tab.diff} />
+          : <LazyDiffTab sessionId={scope.sessionId} cwd={scope.cwd} diff={tab.diff} />
       ),
     },
   ]

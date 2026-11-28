@@ -36,7 +36,7 @@ import { api } from '../api.ts'
 import { useSessionOps } from '../ops-push.ts'
 import { treeSessionIds } from '../subagent-lineage.ts'
 import { clearTabLoading, setTabLoading } from '../tab-loading.ts'
-import { sharedSlot } from '../shared-state.ts'
+import { setOpCount } from './op-counts.ts'
 import type { SidebarDiffRef } from '../state.ts'
 import { IconButton, Notice } from '../ui/index.ts'
 import { GitLens } from './GitLens.tsx'
@@ -56,19 +56,10 @@ const PANE_HEIGHT_DEFAULT = 300
  *  (the host enforces the same bound per response). */
 const EVENTS_CAP = 4000
 
-/** Live op count per session: the tab's poller writes, the badge reads (a
- *  badge cannot fetch — it must resolve synchronously during render).
- *  PAGE-GLOBAL: this tab lives in the `changes` chunk while the badge is read
- *  by the core tab-strip descriptor (builtins/tabs.tsx), so a private map per
- *  bundle copy would freeze the badge at its first value (see
- *  shared-state.ts). */
-const opCounts = sharedSlot<Map<string, number>>('changes-op-counts', () => new Map())
-
-/** The session's traced-op count as of the last poll (undefined before the
- *  tab has ever pulled; 0 hides the badge pill). */
-export function opCountOf(sessionId: string): number | undefined {
-  return opCounts.get(sessionId)
-}
+/** The badge cache lives in ./op-counts.ts (the core descriptor reads it; the
+ *  page must not be importable from the startup bundle for that). The
+ *  re-export keeps this module's surface unchanged for its callers/specs. */
+export { opCountOf } from './op-counts.ts'
 
 /**
  * The append-merge identity of one session event: its (type, callId) pair —
@@ -240,7 +231,7 @@ export function ChangesTab({ ctx, store, scope, tab, visible, onOpenFile, onOpen
       const folded = extractFileOps(eventsRef.current)
       opsRef.current = folded
       addsRef.current = extractGitAdds(eventsRef.current)
-      opCounts.set(scope.sessionId, folded.length)
+      setOpCount(scope.sessionId, folded.length)
       setOpsError(false)
       setTick(value => value + 1)
     } catch {
