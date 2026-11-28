@@ -35,6 +35,7 @@
  *   (the host serializes input across windows per attachment).
  */
 import type { Context } from '../context-types.ts'
+import { sharedSlot } from './shared-state.ts'
 
 /** A host terminal identity, unique per Session and host lifetime. */
 export type WebTerminalId = string
@@ -186,7 +187,15 @@ export const CWD_FIELD = 'terminalCwd'
  * (`consumeSidechatSeed`), because `createTab` mints the tab itself and a
  * seed's `meta` never reaches a `createTab` kind.
  */
-let pendingTerminalCwd: string | undefined
+/** The parked value's page-global slot (see shared-state.ts): the park comes
+ *  from the files chunk (the file tree's 「打开终端」) and the consume from the
+ *  CORE descriptor's `createTab` (builtins/tabs.tsx) — two copies of this
+ *  module, one slot, or the shell would silently open at the default cwd. */
+interface CwdSeedState {
+  cwd: string | undefined
+}
+
+const cwdSeed = sharedSlot<CwdSeedState>('terminal-cwd-seed', () => ({ cwd: undefined }))
 
 /**
  * Park `path` as the start directory of the NEXT terminal-bottom mint. Fire it
@@ -198,13 +207,13 @@ let pendingTerminalCwd: string | undefined
  * @param path - the absolute directory the new shell should `cd` into.
  */
 export function requestBottomTerminalAt(path: string): void {
-  pendingTerminalCwd = path
+  cwdSeed.cwd = path
 }
 
 /** Take (and clear) the parked start directory; `undefined` = plain mint. */
 export function consumeBottomTerminalCwd(): string | undefined {
-  const cwd = pendingTerminalCwd
-  pendingTerminalCwd = undefined
+  const cwd = cwdSeed.cwd
+  cwdSeed.cwd = undefined
   return cwd
 }
 

@@ -44,7 +44,7 @@ import { t } from '../locales.ts'
 import { openSidebarFile } from '../sidebar-file.ts'
 import { consumeSearchSeed } from '../search-seed.ts'
 import { SearchView } from '../SearchView.tsx'
-import { EditorHost } from '../EditorHost.tsx'
+import { LazyEditorHost } from '../files-lazy.tsx'
 import { OpenWithSettings } from '../open-with-settings.tsx'
 import { CommitModelSettings } from '../changes/CommitModelSettings.tsx'
 import { ChangesTab, opCountOf } from '../changes/ChangesTab.tsx'
@@ -71,6 +71,11 @@ import { CMD_RUN_TAB_TYPE } from '../../commands-config.ts'
 import { commandsTabIcon } from './tab-icons.tsx'
 import type { Context } from '../../context-types.ts'
 import type { TabDescriptor } from '../service.ts'
+
+/** Stable no-op callbacks for the optional explorer props (module-level so a
+ *  descriptor render never hands the mounted page a new identity). */
+const NOOP_TOGGLE_DIR = (): void => { /* no-op */ }
+const NOOP_REFERENCE_FILE = (): void => { /* no-op */ }
 
 /** The 13 built-in tab descriptors (the host owns the right-Sidebar terminal and browser). */
 export function builtinTabs(ctx: Context): readonly TabDescriptor[] {
@@ -139,17 +144,22 @@ export function builtinTabs(ctx: Context): readonly TabDescriptor[] {
           <OpenWithSettings pluginSettings={pluginSettings} updatePluginSetting={updatePluginSetting} />
         ),
       },
-      component: ({ ctx, store, scope, tab, visible, expanded, revealed, onToggleDir, onReferenceFile }) => (
-        <EditorHost
-          ctx={ctx}
-          store={store}
-          scope={scope}
-          tab={tab}
-          visible={visible}
-          expanded={expanded ?? []}
-          revealed={revealed ?? []}
-          onToggleDir={onToggleDir ?? (() => { /* no-op */ })}
-          onReferenceFile={onReferenceFile ?? (() => { /* no-op */ })}
+      // The window itself lives in the `files` lazy chunk (FileTree +
+      // TreePanel + the tree stack are the plugin's heaviest page): the
+      // descriptor stays here, the page arrives on first render. The host tab
+      // keeps it mounted afterwards (keepMounted), so the chunk is fetched at
+      // most once per page load.
+      component: (props) => (
+        <LazyEditorHost
+          ctx={props.ctx}
+          store={props.store}
+          scope={props.scope}
+          tab={props.tab}
+          visible={props.visible}
+          expanded={props.expanded ?? []}
+          revealed={props.revealed ?? []}
+          onToggleDir={props.onToggleDir ?? NOOP_TOGGLE_DIR}
+          onReferenceFile={props.onReferenceFile ?? NOOP_REFERENCE_FILE}
         />
       ),
     },

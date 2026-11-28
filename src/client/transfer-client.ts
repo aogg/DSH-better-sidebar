@@ -25,6 +25,7 @@
  */
 
 import { api } from './api.ts'
+import { sharedSlot } from './shared-state.ts'
 import { subscribeFsJobsWatch, type FsJobsWatchHandle } from './fs-jobs-push.ts'
 import type { SessionScope } from './service.ts'
 
@@ -44,36 +45,57 @@ export interface TransferView {
 /** One status answer's shape — a push frame's payload or a fetch's. */
 type TransferStatus = TransferView
 
-let view: TransferView | null = null
-const listeners = new Set<() => void>()
+/**
+ * The card's PAGE-GLOBAL state (see shared-state.ts): the job is STARTED from
+ * the files chunk (the file tree's paste/drag path calls `startTransfer`) and
+ * RENDERED by the core bundle (`registerTransferToast` mounts TransferToast at
+ * the sidebar root). Two private copies would make the card never show a job
+ * it did not start — one slot keeps them the same store.
+ */
+interface TransferState {
+  view: TransferView | null
+  listeners: Set<() => void>
+  /** The lingering-done timer of the current card. */
+  hideTimer: ReturnType<typeof setTimeout> | undefined
+  /** The push subscription of the CURRENT job (a terminal state closes it). */
+  watch: FsJobsWatchHandle | undefined
+}
+
+const state = sharedSlot<TransferState>('transfer-card', () => ({
+  view: null,
+  listeners: new Set(),
+  hideTimer: undefined,
+  watch: undefined,
+}))
 
 function emit(): void {
-  for (const listener of [...listeners]) listener()
+  for (const listener of [...state.listeners]) listener()
 }
 
 /** The current card state (stable reference between updates; null = hidden). */
 export function getTransferView(): TransferView | null {
-  return view
+  return state.view
 }
 
 /** Subscribe to card-state changes (useSyncExternalStore-shaped). */
 export function subscribeTransferView(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => { listeners.delete(listener) }
+  state.listeners.add(listener)
+  return () => { state.listeners.delete(listener) }
 }
 
 /** Dismiss the card (the ✕ on an error, or any terminal state's close). */
 export function dismissTransfer(): void {
-  if (view === null) return
+  if (state.view === null) return
   stopWatching()
-  view = null
+  state.view = null
   emit()
 }
 
 /** Ask the running job to stop after its current file (idempotent). */
 export function cancelTransfer(): void {
+  const view = state.view
   if (view === null || view.state !== 'running') return
-  view = { ...view, state: 'canceling' }
+  state.view = { ...view, state: 'canceling' }
   emit()
   void api.fsTransferCancel(view.transferId).catch(() => { /* the push settles the state anyway */ })
 }
@@ -81,21 +103,17 @@ export function cancelTransfer(): void {
 /** How long a finished card lingers before it takes itself away. */
 const DONE_LINGER_MS = 2500
 
-let hideTimer: ReturnType<typeof setTimeout> | undefined
-
-/** The push subscription of the CURRENT job (a terminal state closes it). */
-let watch: FsJobsWatchHandle | undefined
-
 function stopWatching(): void {
-  watch?.close()
-  watch = undefined
+  state.watch?.close()
+  state.watch = undefined
 }
 
 function scheduleHide(): void {
-  if (hideTimer !== undefined) clearTimeout(hideTimer)
-  hideTimer = setTimeout(() => {
-    hideTimer = undefined
+  if (state.hideTimer !== undefined) clearTimeout(state.hideTimer)
+  state.hideTimer = setTimeout(() => {
+    state.hideTimer = undefined
     // A newer job may have taken the card over while this one lingered.
+    const view = state.view
     if (view !== null && (view.state === 'done' || view.state === 'canceled')) dismissTransfer()
   }, DONE_LINGER_MS)
 }
@@ -124,13 +142,13 @@ export function startTransfer(
   onSettled?: (outcome: TransferOutcome) => void,
 ): Promise<string> {
   stopWatching()
-  if (hideTimer !== undefined) {
-    clearTimeout(hideTimer)
-    hideTimer = undefined
+  if (state.hideTimer !== undefined) {
+    clearTimeout(state.hideTimer)
+    state.hideTimer = undefined
   }
   return api.fsTransfer(scope, mode, items, targetDir, conflict).then((accepted) => {
     const transferId = accepted.transferId
-    view = {
+    state.view = {
       transferId,
       mode,
       state: 'running',
@@ -148,9 +166,10 @@ export function startTransfer(
      * fetch); the first one settles the card, the second is a no-op.
      */
     const applyStatus = (status: TransferStatus): void => {
-      if (view === null || status.transferId !== view.transferId) return
-      if (view.state !== 'running' && view.state !== 'canceling') return
-      view = {
+      const current = state.view
+      if (current === null || status.transferId !== current.transferId) return
+      if (current.state !== 'running' && current.state !== 'canceling') return
+      state.view = {
         transferId: status.transferId,
         mode: status.mode,
         state: status.state,
@@ -186,26 +205,28 @@ export function startTransfer(
     const pullOnce = (): void => {
       void api.fsTransferStatus(transferId)
         .then((status) => {
+          const view = state.view
           if (view === null || view.transferId !== transferId) return
           if (status === null) {
             if (view.state !== 'running' && view.state !== 'canceling') return
             stopWatching()
-            view = { ...view, state: 'error', error: 'transfer lost' }
+            state.view = { ...view, state: 'error', error: 'transfer lost' }
             emit()
             return
           }
           applyStatus(status)
         })
         .catch((error: unknown) => {
+          const view = state.view
           if (view === null || view.transferId !== transferId) return
           if (view.state !== 'running' && view.state !== 'canceling') return
           stopWatching()
-          view = { ...view, state: 'error', error: error instanceof Error ? error.message : String(error) }
+          state.view = { ...view, state: 'error', error: error instanceof Error ? error.message : String(error) }
           emit()
         })
     }
 
-    watch = subscribeFsJobsWatch(
+    state.watch = subscribeFsJobsWatch(
       scope.sessionId,
       [transferId],
       (frame) => {

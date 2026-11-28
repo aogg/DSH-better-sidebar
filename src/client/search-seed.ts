@@ -18,6 +18,8 @@
  * `isTabEnabled('search')` first, so a refused open leaves nothing parked.
  */
 
+import { sharedSlot } from './shared-state.ts'
+
 /** The parked redirect: which chip list the row belongs to + the chip text
  *  (cwd-relative; an out-of-root row passes through as an absolute path —
  *  the host classifies both spellings identically). */
@@ -26,16 +28,25 @@ export interface SearchSeed {
   chip: string
 }
 
-let parkedSeed: SearchSeed | undefined
+/** The parked chip's page-global slot (see shared-state.ts): the park comes
+ *  from the files chunk (the file tree's 「添加到搜索中」) and the consume from
+ *  the CORE descriptor's `createTab` (builtins/tabs.tsx) — two copies of this
+ *  module, one slot, or the minted search tab would silently open with empty
+ *  chips. */
+interface SearchSeedState {
+  parked: SearchSeed | undefined
+}
+
+const seedState = sharedSlot<SearchSeedState>('search-seed', () => ({ parked: undefined }))
 
 /** Park the chip for the NEXT minted search tab (call right before openTab). */
 export function parkSearchSeed(seed: SearchSeed): void {
-  parkedSeed = seed
+  seedState.parked = seed
 }
 
 /** Take (and clear) the parked chip; `undefined` = plain mint (empty chips). */
 export function consumeSearchSeed(): SearchSeed | undefined {
-  const seed = parkedSeed
-  parkedSeed = undefined
+  const seed = seedState.parked
+  seedState.parked = undefined
   return seed
 }

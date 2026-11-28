@@ -32,7 +32,6 @@ import { BinaryDownload } from './binary-download.tsx'
 import { planFirstMatch, planFsReadOutcome, type EditorLoadAction } from './editor-load.ts'
 import { clearEditorDirty, setEditorDirty } from './editor-dirty.ts'
 import { clearTabLoading, setTabLoading } from './tab-loading.ts'
-import { baseName } from './FileTree.tsx'
 import { createFrameBatcher } from './frame-batcher.ts'
 import { openClaimedNativeFile, openSidebarFile } from './sidebar-file.ts'
 import { activateFilesPage, isDirectoryReadError } from './sidebar-folder.ts'
@@ -42,13 +41,12 @@ import { subscribeSessionTurns } from './turn-push.ts'
 import { updatePluginSettings, updateProjectSettings } from './plugin-settings.ts'
 import { PROJECT_SETTINGS_KEY } from '../prefs-shared.ts'
 import { createOpenInApp } from './open-in-app.ts'
-import { gitHistoryRequestMeta } from './changes/ChangesTab.tsx'
+import { gitHistoryRequestMeta } from './changes/git-history-request.ts'
 import { parkSearchSeed } from './search-seed.ts'
 import { requestBottomTerminalAt, webTerminals } from './terminal-client.ts'
 import { TreePanel } from './TreePanel.tsx'
 import { t } from './locales.ts'
-import { relativeTo } from './paths.ts'
-import { resolveSidebarPath } from './paths.ts'
+import { baseName, relativeTo, resolveSidebarPath } from './paths.ts'
 import { clearRetargetedPath, closePathTabs, consumeRetargetedPath, pathTabKey, retargetPathTabs } from './tree-mutations.ts'
 import type { EditorToolbarControls, EditorToolbarState, FileViewerDescriptor } from './service.ts'
 import { firstLeaf, allLeaves, insertLeafAt, leafWithTab, markTabRefreshing, mintTabId, pathWithinCwd, revealPaths, unmarkTabRefreshing, unrevealPaths, type SidebarState, type SidebarStore, type SidebarTab } from './state.ts'
@@ -120,7 +118,11 @@ function accepted(pending: Promise<unknown>): Promise<boolean> {
   )
 }
 
-export function EditorHost(props: {
+/** Everything the files window needs — the descriptor contract plus the
+ *  explorer plumbing the host tab passes down. Exported as a type so the lazy
+ *  chunk stub (files-lazy.tsx) can declare the same shape without importing
+ *  this module. */
+export interface EditorHostProps {
   ctx: Context
   store: SidebarStore
   scope: SessionScope
@@ -132,7 +134,9 @@ export function EditorHost(props: {
   revealed: string[]
   onToggleDir: (path: string) => void
   onReferenceFile: (path: string, isDir: boolean) => void
-}) {
+}
+
+export function EditorHost(props: EditorHostProps) {
   const { ctx, store, scope, tab, expanded, revealed, onToggleDir, onReferenceFile } = props
   const visible = props.visible !== false
   const path = tab.path ?? ''

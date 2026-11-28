@@ -110,19 +110,10 @@ interface ChangesMeta {
 }
 
 /**
- * The meta patch that delivers one 「查看 Git 历史」 request to the changes
- * tab: switch to the git lens and filter its history to `path` (a directory
- * pathspec covers the whole subtree — git's own rule). The seq makes every
- * request distinguishable from the tab's own meta writes, including a repeat
- * click on the same path. The opener spreads this over an existing tab's meta
- * (workbench lane) or seeds a fresh open with it (native lane) — see
- * EditorHost's `openGitHistory`.
+ * The 「查看 Git 历史」 hand-off itself lives in ./git-history-request.ts (it
+ * must stay importable by the files chunk without pulling this tab's whole
+ * tree in); the tab only READS `meta.gitPathFilterSeq` it stamps.
  */
-let gitPathFilterSeqCounter = 0
-export function gitHistoryRequestMeta(path: string): { lens: 'git'; gitPathFilter: string; gitPathFilterSeq: number } {
-  gitPathFilterSeqCounter += 1
-  return { lens: 'git', gitPathFilter: path, gitPathFilterSeq: gitPathFilterSeqCounter }
-}
 
 /** What the user selected to preview: a git ref, or the IDENTITY of a session
  *  op. Holding the callId (not the op object) is what makes the pane follow
