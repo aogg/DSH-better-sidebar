@@ -2,15 +2,18 @@
  * Hero 快捷入口网格（src/client/sidebar/start-links.tsx）。
  *
  * 皮肤契约（指南 §12）：颜色一律走 `--dsw-alias-*` 令牌，本模块零字面量；
- * `tests/theme.spec.ts` 抓 `color:` 的令牌解析。入口铺成自适应卡片网格
- * （auto-fill + minmax 轨道，窄面板自动增列、不再折行堆叠），整宽对齐下方
+ * `tests/theme.spec.ts` 抓 `color:` 的令牌解析。入口铺成固定 2 列的卡片网格
+ * （repeat(2, minmax(0, 1fr)) 轨道）：此前 auto-fill + minmax 在 720px 容器
+ * 下恰好排出 4 列、每块仅约 166px，中文标题连同图标与快捷键键帽放不下，
+ * `.label` 的 ellipsis 全部截断成 "…"；改固定 2 列后每块约 336px，标题与
+ * 快捷键完整显示，极端窄面板由 `.pill` 保留的 ellipsis 兜底。整宽对齐下方
  * 设置卡片的 720px 上限并居中；tile 保留按钮 DNA，圆角收紧为 14px 的卡片
  * 观感，hover/focus 态用插件的交互令牌。
  */
 
 .row {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   width: min(720px, 100%);
   margin: 0 auto;
