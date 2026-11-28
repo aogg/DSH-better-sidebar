@@ -32,6 +32,7 @@ import { RangeSet, Compartment, StateEffect, StateField, type EditorState, type 
 import { EditorView, GutterMarker, gutter, gutterLineClass, hoverTooltip, type Tooltip } from '@codemirror/view'
 import { api, type GitBlameLine, type SessionScope } from './api.ts'
 import { isUncommittedHash } from './editor-git-blame.ts'
+import { forgetBlame, loadBlameLine } from './editor-blame-forget.ts'
 import { parseUnifiedDiff, unifiedSegments } from './diff/rows.ts'
 import { formatStampFull, relativeTime, t } from './locales.ts'
 import { useGitStatus } from './ui/git-status.ts'
@@ -251,47 +252,15 @@ export class CmGitGutterCompartment {
   }
 }
 
-// ── Blame (hover only; memoized per session + path + line) ──────────────────
+// ── Blame (hover only; the memo itself lives in editor-blame-forget.ts) ─────
+//
+// The memo and its two sweeps were moved OUT of this module so the core
+// bundle's 工作区切换释放 controller can forget a session without importing
+// this file (and therefore @codemirror/*) — see editor-blame-forget.ts's doc.
+// The re-exports keep this module's public surface unchanged for every
+// existing caller (TextEditor, the specs).
 
-/** Upper bound on memoized blame lines; the whole memo is dropped past it. */
-const BLAME_CACHE_LIMIT = 500
-const blameCache = new Map<string, Promise<GitBlameLine | null>>()
-
-const blameKey = (sessionId: string, path: string, line: number): string =>
-  `${sessionId}\u0000${path}\u0000${String(line)}`
-
-/** Drop the memo of one file (its change set was recomputed or cleared). */
-export function forgetBlame(sessionId: string, path: string): void {
-  const prefix = `${sessionId}\u0000${path}\u0000`
-  for (const key of [...blameCache.keys()]) {
-    if (key.startsWith(prefix)) blameCache.delete(key)
-  }
-}
-
-/** Drop the memo of one session's WHOLE blame cache (the 工作区切换释放 path —
- *  see workspace-release.ts): every line memo is keyed by the session first,
- *  so one prefix sweep clears it. */
-export function forgetSessionBlame(sessionId: string): void {
-  const prefix = `${sessionId}\u0000`
-  for (const key of [...blameCache.keys()]) {
-    if (key.startsWith(prefix)) blameCache.delete(key)
-  }
-}
-
-/** Blame one line, or null when git has no answer (untracked file, no
- *  repository, command failure) — the tooltip then simply never shows. */
-export function loadBlameLine(scope: SessionScope, path: string, line: number): Promise<GitBlameLine | null> {
-  const key = blameKey(scope.sessionId, path, line)
-  const memo = blameCache.get(key)
-  if (memo !== undefined) return memo
-  if (blameCache.size >= BLAME_CACHE_LIMIT) blameCache.clear()
-  const pending = api.gitBlame(scope, path, line, line).then(
-    result => result.lines.find(entry => entry.line === line) ?? null,
-    () => null,
-  )
-  blameCache.set(key, pending)
-  return pending
-}
+export { forgetBlame, forgetSessionBlame, loadBlameLine } from './editor-blame-forget.ts'
 
 /** The tooltip body: plain text, two lines (who/when, then the summary). */
 function blameTooltipDom(entry: GitBlameLine): HTMLElement {

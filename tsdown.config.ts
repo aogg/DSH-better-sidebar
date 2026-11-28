@@ -189,6 +189,16 @@ function clientBundle(pluginId: string, entryFile: string): UserConfig {
  * Chunk css tags use the constant plugin id `dsh-better-sidebar` (matching
  * the official channel; the registry channel re-injects an identical copy
  * of the shared module css — same content, no functional impact).
+ *
+ * The constant is deliberate, not a missed parameter: a chunk artifact is ONE
+ * file (lib/client-<name>.js) served by ONE route
+ * (/sidebar/bundle/<name>.js) to BOTH install channels, so a per-channel
+ * plugin id would require building every chunk twice and teaching the route
+ * which channel asked — for a duplicated <style> tag whose content is
+ * byte-identical (the module css is the same source file; only the tag id
+ * differs). Accepted cost: on the registry channel the shared module css is
+ * injected twice. Every chunk-exclusive css (changes/tasks/sidechat modules)
+ * has no core counterpart and is injected once.
  * @param name - chunk name; entry src/client/chunks/<name>.tsx, output
  *   lib/client-<name>.js. Keep in sync with CHUNK_NAMES in src/bundle-route.ts.
  */
@@ -211,6 +221,12 @@ function chunkBundle(name: string): UserConfig {
     inputOptions: {
       resolve: {
         conditionNames: ['browser', 'import', 'require', 'default'],
+        // Same react-icons ESM pin as clientBundle(): without it the shared
+        // conditionNames hit the package's `require` entry FIRST (its exports
+        // map lists `require` before `import`) and the whole icon set lands in
+        // the chunk unshakeable — the terminal chunk shipped react-icons/vsc
+        // fully (1.31MB of its 1.73MB) for two icon components.
+        alias: REACT_ICONS_ESM_ALIAS,
       },
     },
     noExternal: (id: string) => (CLIENT_EXTERNALS.includes(id) ? undefined : true),

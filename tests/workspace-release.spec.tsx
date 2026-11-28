@@ -42,7 +42,10 @@ vi.mock('../src/client/fs-levels-store.ts', () => ({
 vi.mock('../src/client/ops-stream.ts', () => ({
   opsStreamReleaseSession: (...args: unknown[]) => opsStreamReleaseSession(...(args as [])),
 }))
-vi.mock('../src/client/editor-git-gutter.ts', () => ({
+// The blame memo lives in its OWN module now: the release controller imports
+// it directly so @codemirror/* (editor-git-gutter.ts) never enters the boot
+// path's import graph.
+vi.mock('../src/client/editor-blame-forget.ts', () => ({
   forgetSessionBlame: (...args: unknown[]) => forgetSessionBlame(...(args as [])),
 }))
 

@@ -41,7 +41,12 @@ import { useSyncExternalStore } from 'react'
 import { feedReleaseWorkspace, onFeedHubEvent, type FeedHubEvent } from './feed-hub.ts'
 import { fsLevelsRelease } from './fs-levels-store.ts'
 import { opsStreamReleaseSession } from './ops-stream.ts'
-import { forgetSessionBlame } from './editor-git-gutter.ts'
+// Imported from the editor-blame memo ITSELF, not from editor-git-gutter.ts:
+// the gutter module statically imports @codemirror/state + @codemirror/view,
+// and this controller rides the client boot path — that one edge used to put
+// ~578KB of CodeMirror (21% of lib/client.js) into the startup bundle. The
+// memo module imports nothing from @codemirror/*.
+import { forgetSessionBlame } from './editor-blame-forget.ts'
 
 /** The presence state of one session's sidebar pages. */
 export type WorkspaceReleaseState =
