@@ -50,13 +50,19 @@ function makeCordisStyleLogger(): { service: CordisStyleLoggerService; calls: Lo
   const service = function (this: unknown): NamedLogger {
     return named
   } as CordisStyleLoggerService
+  // `...args: unknown[]` is not a tuple, so it cannot be spread straight into
+  // the facade's `(format, ...args)` signature (TS2556). The level method is
+  // still reached THROUGH `this()` — that indirection is the whole point of
+  // the fake — so only the referenced arity is widened, the spread stays.
   service.info = function (this: unknown, ...args: unknown[]): void {
     const self = this as CordisStyleLoggerService
-    self().info(...args)
+    const emit = self().info as unknown as (...spread: unknown[]) => void
+    emit(...args)
   }
   service.warn = function (this: unknown, ...args: unknown[]): void {
     const self = this as CordisStyleLoggerService
-    self().warn(...args)
+    const emit = self().warn as unknown as (...spread: unknown[]) => void
+    emit(...args)
   }
   return { service, calls }
 }
@@ -99,7 +105,7 @@ describe('git queue log sink keeps the logger receiver', () => {
     // Positive control — without this the passing cases below could just mean
     // the fake is not cordis-shaped enough to catch the bug.
     const { service } = makeCordisStyleLogger()
-    const detachedWarn = service.warn as unknown as (format: string) => void
+    const detachedWarn = service.warn as unknown as (...spread: unknown[]) => void
     expect(() => { detachedWarn('%s', 'x') }).toThrow(TypeError)
   })
 
@@ -112,7 +118,7 @@ describe('git queue log sink keeps the logger receiver', () => {
     // The waited-behind job logged through the queue's sink...
     const gitLines = calls.filter(call => call.level === 'info' && String(call.args[0]).includes('git queue:'))
     expect(gitLines.length).toBeGreaterThan(0)
-    expect(gitLines[0].format).toBe('%s')
+    expect(gitLines[0]?.format).toBe('%s')
     // ...and the logger never had to be reached through stderr.
     expect(consoleError).not.toHaveBeenCalled()
   })
@@ -123,7 +129,7 @@ describe('git queue log sink keeps the logger receiver', () => {
 
     const concurrency = calls.filter(call => call.format === 'dsh-better-sidebar: git queue concurrency = %d')
     expect(concurrency).toHaveLength(1)
-    expect(concurrency[0].args[0]).toBe(3)
+    expect(concurrency[0]?.args[0]).toBe(3)
     expect(gitQueueStats().maxConcurrent).toBe(3)
   })
 
