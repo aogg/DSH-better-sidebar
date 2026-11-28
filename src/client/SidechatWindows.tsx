@@ -10,7 +10,8 @@
  * sidebar, the workbench or each other. Fresh windows cascade by their open
  * slot (FloatingWindow's `offset`) instead of stacking pixel-exact.
  *
- * Each window renders the SAME {@link SideChatView} the tab renders, on a
+ * Each window renders the SAME chat page (SideChatView, the `sidechat` lazy
+ * chunk — mounted through {@link LazySideChatView}) the tab renders, on a
  * synthetic tab carrying the thread binding (`floating` mutes its tab-title
  * sync — the synthetic id is not a real sidebar tab). Closing a window only
  * closes the window: the thread stays persisted, and its sidebar tab (when
@@ -18,7 +19,9 @@
  */
 import { useCallback, useSyncExternalStore, type ReactNode } from 'react'
 import { FloatingWindow } from './FloatingWindow.tsx'
-import { SideChatView, sidechatThreadIdOf } from './SideChatView.tsx'
+import { LazySideChatView } from './sidechat-lazy.tsx'
+import { sidechatThreadIdOf } from './sidechat-thread.ts'
+import type { SideChatViewProps } from './SideChatView.tsx'
 import { activateTab, allLeaves, type SidebarStore, type SidebarTab } from './state.ts'
 import { sidechatWindows, type SidechatWindowRecord } from './sidechat-windows.ts'
 
@@ -41,12 +44,15 @@ function floatingTabOf(record: SidechatWindowRecord): SidebarTab {
 
 /** One popped-out conversation's window. */
 function SidechatWindow(props: {
-  ctx: Parameters<typeof SideChatView>[0]['ctx']
+  ctx: SideChatViewProps['ctx']
   record: SidechatWindowRecord
   onDockBack: (threadId: string) => void
 }): ReactNode {
   const { ctx, record, onDockBack } = props
   const tab = floatingTabOf(record)
+  // The page lives in the `sidechat` lazy chunk: a window only renders after a
+  // pop-out, so the chunk is fetched at that moment (never at startup — the
+  // layer itself mounts empty until a thread floats).
   return (
     <FloatingWindow
       title={record.title}
@@ -56,7 +62,7 @@ function SidechatWindow(props: {
       bodyLayout="fill"
       onClose={() => { onDockBack(record.threadId) }}
     >
-      <SideChatView
+      <LazySideChatView
         ctx={ctx}
         scope={{ sessionId: record.sessionId, cwd: record.cwd }}
         tab={tab}
@@ -75,7 +81,7 @@ function SidechatWindow(props: {
  * one exists in the current session's tree.
  */
 export function SidechatWindows(props: {
-  ctx: Parameters<typeof SideChatView>[0]['ctx']
+  ctx: SideChatViewProps['ctx']
   store: SidebarStore
 }): ReactNode {
   const { ctx, store } = props

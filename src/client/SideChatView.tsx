@@ -101,6 +101,7 @@ import {
   type SidechatTranscriptRow,
 } from './sidechat-transcript.ts'
 import { api } from './api.ts'
+import { parkSidechatReopen, sidechatThreadIdOf } from './sidechat-thread.ts'
 import { useSidechatPush } from './use-sidechat-push.ts'
 import { sidechatWindows } from './sidechat-windows.ts'
 import { markSidechatThreadRead, sidechatReadStore } from './sidechat-unread.ts'
@@ -117,29 +118,14 @@ const PUSH_DEBOUNCE_MS = 80
 /** Textarea auto-grow ceiling (px) — the composer scrolls beyond it. */
 const COMPOSER_MAX_HEIGHT = 132
 
-/** The thread a tab is bound to (durable in tab.meta across refreshes). */
-export function sidechatThreadIdOf(tab: SidebarTab): string | undefined {
-  const meta = tab.meta as { threadId?: unknown } | undefined
-  return typeof meta?.threadId === 'string' ? meta.threadId : undefined
-}
-
-/** The parked reopen target consumed by the descriptor's createTab (the
- *  service's createTab receives no seed, so a thread-switch parks the id
- *  here and openTab picks it up synchronously — exactly one consume per
- *  park). */
-let parkedReopen: string | undefined
-
-/** Park a thread id for the NEXT sidechat openTab to reattach. */
-export function parkSidechatReopen(threadId: string): void {
-  parkedReopen = threadId
-}
-
-/** Consume the parked reopen target (undefined = mint a fresh thread tab). */
-export function consumeSidechatSeed(): string | undefined {
-  const value = parkedReopen
-  parkedReopen = undefined
-  return value
-}
+/**
+ * The thread binding + the one-shot reopen seed live in ./sidechat-thread.ts
+ * (this page is the `sidechat` lazy chunk; the CORE descriptor and the
+ * floating-window layer read the same bindings, so they must not be defined
+ * here). The re-export keeps this module's surface unchanged for its callers
+ * and specs.
+ */
+export { consumeSidechatSeed, parkSidechatReopen, sidechatThreadIdOf } from './sidechat-thread.ts'
 
 /** In-flight thread creations keyed by tab id (double-mount guard: React
  *  StrictMode / HMR must not mint two threads for one tab). */
@@ -542,7 +528,10 @@ function renderRow(row: SidechatTranscriptRow, labels: RowLabels, rewrite: (text
  *  `floating` then flips the composer bar's pop-out action into the
  *  dock-back action and mutes the tab-title sync (the synthetic tab id is
  *  not a real sidebar tab). */
-export function SideChatView(props: {
+/** Everything the chat page needs — exported as a type so the lazy chunk stub
+ *  (sidechat-lazy.tsx) can declare the same shape WITHOUT importing this
+ *  module (that import would put the page back into the startup bundle). */
+export interface SideChatViewProps {
   ctx: Context
   scope: SessionScope
   tab: SidebarTab
@@ -551,7 +540,9 @@ export function SideChatView(props: {
   floating?: boolean
   /** Take the window back to the sidebar (close the window, focus the tab). */
   onDockBack?: () => void
-}): React.ReactNode {
+}
+
+export function SideChatView(props: SideChatViewProps): React.ReactNode {
   const { ctx, scope, tab, visible, floating = false, onDockBack } = props
   const rowLabels = useMemo<RowLabels>(() => {
     // Shared Block chrome: copy buttons reuse the sidebar's copy pair, the

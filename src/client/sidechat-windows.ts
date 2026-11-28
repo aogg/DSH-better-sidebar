@@ -15,6 +15,7 @@
  * once, none of them owning the sidebar. `slot` is frozen at open time and
  * only drives the cascade offset a fresh window lands at.
  */
+import { sharedSlot } from './shared-state.ts'
 
 /** One popped-out thread: identity + the scope its view needs. */
 export interface SidechatWindowRecord {
@@ -67,8 +68,20 @@ class SidechatWindowStore {
   }
 }
 
-/** The page-level registry of popped-out side conversations. */
-export const sidechatWindows = new SidechatWindowStore()
+/**
+ * The page-level registry of popped-out side conversations.
+ *
+ * PAGE-GLOBAL (see shared-state.ts): the WRITER is the side chat page (the
+ * `sidechat` lazy chunk pops a thread out) and the READER is the floating
+ * window layer in the CORE bundle (SidechatWindows) plus the descriptor's
+ * `onClose` (`isSidechatFloating`). Two private store instances would make a
+ * popped-out window never appear — and a tab close would dispose a live
+ * thread the window is still showing.
+ */
+export const sidechatWindows = sharedSlot<SidechatWindowStore>(
+  'sidechat-windows',
+  () => new SidechatWindowStore(),
+)
 
 /** Whether a thread currently renders in a floating window. */
 export function isSidechatFloating(threadId: string): boolean {

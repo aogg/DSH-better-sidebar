@@ -52,7 +52,7 @@
  */
 import { hostRouteUrl } from './host-route-url.ts'
 
-export type ChunkName = 'editor' | 'mermaid' | 'locale' | 'terminal' | 'files' | 'changes'
+export type ChunkName = 'editor' | 'mermaid' | 'locale' | 'terminal' | 'files' | 'changes' | 'tasks' | 'sidechat'
 
 /** The module exports a chunk factory provides (namespace-ish record). */
 export type ChunkExports = Record<string, unknown>

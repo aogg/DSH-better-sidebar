@@ -50,8 +50,9 @@ import { CommitModelSettings } from '../changes/CommitModelSettings.tsx'
 import { opCountOf } from '../changes/op-counts.ts'
 import { LazyChangesTab, LazyDiffTab } from '../changes-lazy.tsx'
 import { SettingsPage } from '../SettingsPage.tsx'
-import { SubagentView } from '../SubagentView.tsx'
-import { consumeSidechatSeed, SideChatView, sidechatThreadIdOf } from '../SideChatView.tsx'
+import { LazySubagentView } from '../tasks-lazy.tsx'
+import { consumeSidechatSeed, sidechatThreadIdOf } from '../sidechat-thread.ts'
+import { LazySideChatView } from '../sidechat-lazy.tsx'
 import { isSidechatFloating } from '../sidechat-windows.ts'
 import { HistoryView } from '../HistoryView.tsx'
 import { LazyTerminalBottom } from '../terminal-lazy.tsx'
@@ -275,13 +276,15 @@ export function builtinTabs(ctx: Context): readonly TabDescriptor[] {
           ],
         }],
       },
-      component: ({ ctx, store, scope, visible, onSubagentJump }) => (
-        <SubagentView
-          sessionId={scope.sessionId}
-          ctx={ctx}
-          store={store}
-          active={visible}
-          onOpenChild={(address) => { onSubagentJump?.(address.childSessionId) }}
+      // The page lives in the `tasks` lazy chunk; the descriptor keeps only
+      // the props mapping.
+      component: (props) => (
+        <LazySubagentView
+          sessionId={props.scope.sessionId}
+          ctx={props.ctx}
+          store={props.store}
+          active={props.visible}
+          onOpenChild={(address) => { props.onSubagentJump?.(address.childSessionId) }}
         />
       ),
     },
@@ -330,8 +333,11 @@ export function builtinTabs(ctx: Context): readonly TabDescriptor[] {
           void api.sidechatDispose(threadId).catch(() => {})
         }
       },
-      component: ({ ctx, scope, tab, visible }) => (
-        <SideChatView ctx={ctx} scope={scope} tab={tab} visible={visible} />
+      // The page lives in the `sidechat` lazy chunk (the floating-window layer
+      // mounts the same stub; the thread seed it parks lives in
+      // sidechat-thread.ts so this descriptor's createTab still sees it).
+      component: (props) => (
+        <LazySideChatView ctx={props.ctx} scope={props.scope} tab={props.tab} visible={props.visible} />
       ),
     },
     {

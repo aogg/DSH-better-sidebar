@@ -231,13 +231,17 @@ type PagePopover =
  *   shared store (the prefs drive the default view mode), and the optional
  *   jump-notify hook fired right before `openSubagent`.
  */
-export function SubagentView(props: {
+/** Everything the tasks page needs — exported as a type so the lazy chunk stub
+ *  (tasks-lazy.tsx) can declare the same shape without importing this module. */
+export interface SubagentViewProps {
   sessionId: string
   active: boolean
   ctx: Context
   store?: SidebarStore
   onOpenChild?: (address: SidebarSubagentAddress) => void
-}): ReactNode {
+}
+
+export function SubagentView(props: SubagentViewProps): ReactNode {
   const { sessionId, active, ctx, store, onOpenChild } = props
   const sessions = ctx.sessions
 

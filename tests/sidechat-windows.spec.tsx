@@ -15,6 +15,7 @@ import { act } from 'react-dom/test-utils'
 import { renderRoot, setupReactAct } from './test-utils.ts'
 import { SidechatWindows } from '../src/client/SidechatWindows.tsx'
 import { SideChatView } from '../src/client/SideChatView.tsx'
+import { registerChunkForTests, resetChunks } from '../src/client/chunk-loader.ts'
 import { sidechatWindows } from '../src/client/sidechat-windows.ts'
 import { createSidebarStore, openTabInBottomPane, type SidebarStore } from '../src/client/state.ts'
 import { attachLocale } from '../src/client/locales.ts'
@@ -106,6 +107,11 @@ function makeSidebarStore(): SidebarStore {
 const floatingWindows = (): HTMLElement[] => [...document.body.querySelectorAll<HTMLElement>('[data-floating-window]')]
 
 beforeEach(() => {
+  // The window layer mounts the chat page through the `sidechat` LAZY chunk
+  // (the page must not be in the startup bundle), so the window's body arrives
+  // one chunk-load later. Tests answer that request with the real module.
+  resetChunks()
+  registerChunkForTests('sidechat', async () => ({ SideChatView }))
   attachLocale(new FakeLocale())
   vi.stubGlobal('WebSocket', FakeSocket)
   vi.stubGlobal('fetch', async (url: string | URL) => {

@@ -47,6 +47,10 @@ const files = [
   'lib/client-files.js.map',
   'lib/client-changes.js',
   'lib/client-changes.js.map',
+  'lib/client-tasks.js',
+  'lib/client-tasks.js.map',
+  'lib/client-sidechat.js',
+  'lib/client-sidechat.js.map',
   'README.md',
   'LICENSE',
 ]
