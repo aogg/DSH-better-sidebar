@@ -55,12 +55,17 @@ describe.skipIf(!chunksBuilt)('built chunk artifacts', () => {
      * Externals whose members are CALLED while a chunk module is evaluated, so
      * a bare marker object is not enough. The editor chunk memoizes its JSONL
      * record row at module scope, which means `react.memo` has to be callable
-     * the moment the factory runs. Everything else stays a marker: the point of
-     * this case is that the REQUIRES resolve, not that a stub behaves like
-     * React.
+     * the moment the factory runs; the changes chunk's four lenses build their
+     * components through `react.forwardRef` at module scope, which needs the
+     * same treatment (it returns the component, like `memo`). Everything else
+     * stays a marker: the point of this case is that the REQUIRES resolve, not
+     * that a stub behaves like React.
      */
     const callable: Record<string, unknown> = {
-      react: { memo: (component: unknown) => component },
+      react: {
+        memo: (component: unknown) => component,
+        forwardRef: (component: unknown) => component,
+      },
     }
     const table = new Map<string, unknown>(CHUNK_EXTERNALS.map(spec => [spec, callable[spec] ?? { spec }]))
     for (const name of CHUNKS) {
