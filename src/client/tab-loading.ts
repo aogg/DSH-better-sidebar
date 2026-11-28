@@ -7,7 +7,8 @@
  * tab uses). Pages that load their own first data can join later the same
  * way; the mechanism is deliberately page-agnostic.
  *
- * Module-level and keyed by `sessionId::tabId`: a tab id is unique only WITHIN
+ * Page-global (one registry per page — see shared-state.ts) and keyed by
+ * `sessionId::tabId`: a tab id is unique only WITHIN
  * one session — the native right column counts its own `tab1`…, and the bottom
  * workbench reuses `editor:<path>` for the same file in every session (the
  * same lesson editor-dirty.ts records). Keyed by the bare tab id, session B's
@@ -18,16 +19,28 @@
  * session switched), so a spinner can never outlive its load.
  */
 import { useCallback, useSyncExternalStore } from 'react'
+import { sharedSlot } from './shared-state.ts'
 
 /** One registered load: the id it was recorded under. */
 interface LoadingEntry {
   tabId: string
 }
 
-const loadingTabs = new Map<string, LoadingEntry>()
-const listeners = new Set<() => void>()
-/** Monotonic change counter: a stable `useSyncExternalStore` companion. */
-let revision = 0
+/** The registry's page-global state (see shared-state.ts: the editor / changes
+ *  chunks WRITE it and the core tab strip READS it — a split copy would leave
+ *  every spinner stuck or missing). */
+interface LoadingState {
+  tabs: Map<string, LoadingEntry>
+  listeners: Set<() => void>
+  /** Monotonic change counter: a stable `useSyncExternalStore` companion. */
+  revision: number
+}
+
+const state = sharedSlot<LoadingState>('tab-loading', () => ({
+  tabs: new Map(),
+  listeners: new Set(),
+  revision: 0,
+}))
 
 /** The map key of one tab: ids only identify a tab inside their session. */
 function keyOf(sessionId: string, tabId: string): string {
@@ -36,8 +49,8 @@ function keyOf(sessionId: string, tabId: string): string {
 
 /** Notify every subscriber (the tab chips subscribed per entry). */
 function notify(): void {
-  revision += 1
-  for (const listener of [...listeners]) listener()
+  state.revision += 1
+  for (const listener of [...state.listeners]) listener()
 }
 
 /**
@@ -47,11 +60,11 @@ function notify(): void {
 export function setTabLoading(tabId: string, loading: boolean, sessionId: string): void {
   const key = keyOf(sessionId, tabId)
   if (!loading) {
-    if (loadingTabs.delete(key)) notify()
+    if (state.tabs.delete(key)) notify()
     return
   }
-  if (loadingTabs.has(key)) return
-  loadingTabs.set(key, { tabId })
+  if (state.tabs.has(key)) return
+  state.tabs.set(key, { tabId })
   notify()
 }
 
@@ -64,13 +77,13 @@ export function setTabLoading(tabId: string, loading: boolean, sessionId: string
  */
 export function clearTabLoading(tabId: string, sessionId?: string): void {
   if (sessionId !== undefined) {
-    if (loadingTabs.delete(keyOf(sessionId, tabId))) notify()
+    if (state.tabs.delete(keyOf(sessionId, tabId))) notify()
     return
   }
   let removed = false
-  for (const [key, entry] of loadingTabs) {
+  for (const [key, entry] of state.tabs) {
     if (entry.tabId !== tabId) continue
-    loadingTabs.delete(key)
+    state.tabs.delete(key)
     removed = true
   }
   if (removed) notify()
@@ -84,24 +97,24 @@ export function clearTabLoading(tabId: string, sessionId?: string): void {
  */
 export function tabLoadingOf(sessionId: string | undefined, tabId: string): boolean {
   if (sessionId === undefined) return false
-  return loadingTabs.has(keyOf(sessionId, tabId))
+  return state.tabs.has(keyOf(sessionId, tabId))
 }
 
 /** How many tabs are loading across every session (the tests' cross-check). */
 export function tabLoadingCount(): number {
-  return loadingTabs.size
+  return state.tabs.size
 }
 
 /** The change counter (see {@link useTabLoading} for why it is not the hook's
  *  snapshot). */
 export function tabLoadingRevision(): number {
-  return revision
+  return state.revision
 }
 
 /** Subscribe to loading-set changes; returns the disposer. */
 export function subscribeTabLoading(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => { listeners.delete(listener) }
+  state.listeners.add(listener)
+  return () => { state.listeners.delete(listener) }
 }
 
 /**

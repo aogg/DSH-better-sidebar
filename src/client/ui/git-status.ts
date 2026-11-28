@@ -88,6 +88,7 @@ import { api, type GitLineCounts, type GitStatusPathsResult, type GitStatusResul
 import { subscribeGitWatch, type GitWatchHandle } from '../git-push.ts'
 import { subscribeSessionTurns } from '../turn-push.ts'
 import { gitStatusStorageKey, readGitStatusSnapshot, writeGitStatusSnapshot } from './git-status-storage.ts'
+import { sharedSlot } from '../shared-state.ts'
 
 /** How many paths one incremental `gitStatusPaths` call carries. Well below
  *  the host's own pathspec cap (200): the chunk bounds one request's argv and
@@ -342,7 +343,15 @@ interface Slot {
   deferTimer: ReturnType<typeof setTimeout> | undefined
 }
 
-const slots = new Map<string, Slot>()
+/**
+ * PAGE-GLOBAL (see shared-state.ts): the file tree (files chunk), the changes
+ * lens (changes chunk) and the editor gutter (editor chunk) each inline a copy
+ * of this module; a private map per copy would run one `git status` + one
+ * git-watch subscription PER COPY for the same session — the host serializes
+ * git commands, so the scans queue up. One slot map per page keeps one
+ * fetcher, one snapshot and one set of listeners for every surface.
+ */
+const slots = sharedSlot<Map<string, Slot>>('git-status-slots', () => new Map())
 
 function slotOf(scope: SessionScope, worktree: string | undefined): Slot {
   const { sessionId, cwd, repoRoot } = scope

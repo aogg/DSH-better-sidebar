@@ -19,16 +19,18 @@
  *
  * The memo is page-level by design (one map per page, like every other cache
  * the workspace release evicts): a bundle that inlines its own copy of this
- * module gets a memo the release cannot reach, so every copy must share ONE
- * instance (see src/client/shared-state.ts).
+ * module would get a memo the release could not reach, so the map lives on the
+ * page-global channel (src/client/shared-state.ts) — the core bundle's sweep
+ * and the editor chunk's memo are then the same object.
  */
 import { api, type GitBlameLine, type SessionScope } from './api.ts'
+import { sharedSlot } from './shared-state.ts'
 
 /** Upper bound on memoized blame lines; the whole memo is dropped past it. */
 const BLAME_CACHE_LIMIT = 500
 
 /** Keyed `${sessionId}\0${path}\0${line}` — the session first so one prefix sweeps it. */
-const blameCache = new Map<string, Promise<GitBlameLine | null>>()
+const blameCache = sharedSlot<Map<string, Promise<GitBlameLine | null>>>('editor-blame', () => new Map())
 
 const blameKey = (sessionId: string, path: string, line: number): string =>
   `${sessionId}\u0000${path}\u0000${String(line)}`

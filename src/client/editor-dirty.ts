@@ -9,7 +9,8 @@
  * - the browser unload (refresh / close tab / navigate away) through a
  *   `beforeunload` guard.
  *
- * Module-level and keyed by `sessionId::tabId`: a tab id is unique only WITHIN
+ * Page-global (one registry per page — see shared-state.ts) and keyed by
+ * `sessionId::tabId`: a tab id is unique only WITHIN
  * one session — the native right column counts its own `tab1`…, and the bottom
  * workbench reuses `editor:<path>` for the same file in every session. Keyed by
  * the bare tab id, session B's editor mounting over the same id DELETED session
@@ -21,16 +22,29 @@
  * stale entry can never keep a guard armed.
  */
 
+import { sharedSlot } from './shared-state.ts'
+
 /** One registered draft: the id it was recorded under and the file. */
 interface DirtyEntry {
   tabId: string
   path: string
 }
 
-const dirtyTabs = new Map<string, DirtyEntry>()
-const listeners = new Set<() => void>()
-/** Monotonic change counter: a stable `useSyncExternalStore` snapshot. */
-let revision = 0
+/** The registry's page-global state (see shared-state.ts: the editor chunk
+ *  and the core sidebar shell each inline a copy of this module, and a split
+ *  registry would drop every unsaved-draft warning). */
+interface DirtyState {
+  tabs: Map<string, DirtyEntry>
+  listeners: Set<() => void>
+  /** Monotonic change counter: a stable `useSyncExternalStore` snapshot. */
+  revision: number
+}
+
+const state = sharedSlot<DirtyState>('editor-dirty', () => ({
+  tabs: new Map(),
+  listeners: new Set(),
+  revision: 0,
+}))
 
 /** The map key of one tab: ids only identify a tab inside their session. */
 function keyOf(sessionId: string, tabId: string): string {
@@ -39,8 +53,8 @@ function keyOf(sessionId: string, tabId: string): string {
 
 /** Notify every subscriber (the `beforeunload` guard). */
 function notify(): void {
-  revision += 1
-  for (const listener of [...listeners]) listener()
+  state.revision += 1
+  for (const listener of [...state.listeners]) listener()
 }
 
 /**
@@ -50,12 +64,12 @@ function notify(): void {
 export function setEditorDirty(tabId: string, dirty: boolean, sessionId: string, path: string): void {
   const key = keyOf(sessionId, tabId)
   if (!dirty) {
-    if (dirtyTabs.delete(key)) notify()
+    if (state.tabs.delete(key)) notify()
     return
   }
-  const previous = dirtyTabs.get(key)
+  const previous = state.tabs.get(key)
   if (previous !== undefined && previous.path === path) return
-  dirtyTabs.set(key, { tabId, path })
+  state.tabs.set(key, { tabId, path })
   notify()
 }
 
@@ -67,13 +81,13 @@ export function setEditorDirty(tabId: string, dirty: boolean, sessionId: string,
  */
 export function clearEditorDirty(tabId: string, sessionId?: string): void {
   if (sessionId !== undefined) {
-    if (dirtyTabs.delete(keyOf(sessionId, tabId))) notify()
+    if (state.tabs.delete(keyOf(sessionId, tabId))) notify()
     return
   }
   let removed = false
-  for (const [key, entry] of dirtyTabs) {
+  for (const [key, entry] of state.tabs) {
     if (entry.tabId !== tabId) continue
-    dirtyTabs.delete(key)
+    state.tabs.delete(key)
     removed = true
   }
   if (removed) notify()
@@ -86,8 +100,8 @@ export function clearEditorDirty(tabId: string, sessionId?: string): void {
  *  warn rather than pass a live draft through).
  */
 export function isEditorDirty(tabId: string, sessionId?: string): boolean {
-  if (sessionId !== undefined) return dirtyTabs.has(keyOf(sessionId, tabId))
-  for (const entry of dirtyTabs.values()) {
+  if (sessionId !== undefined) return state.tabs.has(keyOf(sessionId, tabId))
+  for (const entry of state.tabs.values()) {
     if (entry.tabId === tabId) return true
   }
   return false
@@ -95,18 +109,18 @@ export function isEditorDirty(tabId: string, sessionId?: string): boolean {
 
 /** How many tabs hold unsaved drafts across every session (the unload guard). */
 export function dirtyCount(): number {
-  return dirtyTabs.size
+  return state.tabs.size
 }
 
 /** Subscribe to dirty-set changes; returns the disposer. */
 export function subscribeEditorDirty(listener: () => void): () => void {
-  listeners.add(listener)
-  return () => { listeners.delete(listener) }
+  state.listeners.add(listener)
+  return () => { state.listeners.delete(listener) }
 }
 
 /** The change counter (a stable `useSyncExternalStore` snapshot). */
 export function editorDirtyRevision(): number {
-  return revision
+  return state.revision
 }
 
 /**

@@ -10,6 +10,7 @@
  * operations are pure functions over the node, unit-tested in tests/state.spec.ts.
  */
 import { SIDEBAR_PREFS_DEFAULTS, type SidebarPrefs } from '../prefs-shared.ts'
+import { sharedSlot } from './shared-state.ts'
 
 /**
  * Tab type identifier. Builtins register their ids (editor / git / terminal
@@ -113,11 +114,22 @@ export const BOTTOM_DEFAULT = 220
  *  workbench claims space (see {@link setBottomHeight}). */
 export const CONVERSATION_MIN = 280
 
-let nextIdCounter = 0
-/** Unique pane/tab id within one state instance. */
+/** The uid counter is PAGE-GLOBAL (see shared-state.ts): the files / changes /
+ *  tasks chunks each inline a copy of this module, and a chunk-private counter
+ *  starting at 0 would mint `tab:1` beside a persisted `tab:1` — the exact
+ *  collision the seeding below exists to prevent (mapLeaf then visits both
+ *  leaves and an open lands in both panes). One counter per page, seeded from
+ *  the persisted ids, keeps every copy's mints disjoint. */
+interface IdCounterState {
+  next: number
+}
+
+const idCounter = sharedSlot<IdCounterState>('tab-id-counter', () => ({ next: 0 }))
+
+/** Unique pane/tab id within one page. */
 function uid(prefix: string): string {
-  nextIdCounter += 1
-  return `${prefix}:${nextIdCounter}`
+  idCounter.next += 1
+  return `${prefix}:${idCounter.next}`
 }
 
 /** Mint a fresh uid-based tab id. The `'editor:' + path` convention only
@@ -788,7 +800,7 @@ function loadState(sessionId: string): SidebarState {
         const parsed = JSON.parse(raw) as unknown
         // Seed the uid counter past the persisted ids (it resets on reload);
         // sanitize re-ids any duplicates the pre-seeding counter left behind.
-        nextIdCounter = maxCounterId(parsed)
+        idCounter.next = maxCounterId(parsed)
         const sanitized = sanitizeState(parsed)
         if (sanitized !== undefined) return sanitized
       }
@@ -1053,7 +1065,7 @@ export class SidebarStore {
         // Cache hit: another session's load/ops may have left the uid
         // counter below THIS session's persisted ids — re-seed so fresh
         // pane/split ids can never collide with its tree.
-        nextIdCounter = maxCounterId(state)
+        idCounter.next = maxCounterId(state)
       }
       this.snapshot = { sessionId, state, prefs: this.prefs }
     }
@@ -1188,7 +1200,7 @@ export class SidebarStore {
     // active session): restoring the pre-call level afterwards keeps the
     // active session's next mint collision-free — ids minted for the target
     // only need to exceed the target's own max, which the seed guaranteed.
-    const counterBefore = nextIdCounter
+    const counterBefore = idCounter.next
     let state = this.bySession.get(sessionId)
     if (state === undefined) {
       state = loadState(sessionId)
@@ -1196,12 +1208,12 @@ export class SidebarStore {
     } else {
       // Re-seed the uid counter past THIS session's persisted ids, exactly
       // like setSession's cache-hit path.
-      nextIdCounter = maxCounterId(state)
+      idCounter.next = maxCounterId(state)
     }
     const next = reducer(state)
     // Same-reference result = no change: keep the counter restore (it may
     // have been seeded down) but skip the write.
-    nextIdCounter = Math.max(nextIdCounter, counterBefore)
+    idCounter.next = Math.max(idCounter.next, counterBefore)
     if (next === state) return
     this.bySession.set(sessionId, next)
     this.schedulePersist(sessionId, next)
