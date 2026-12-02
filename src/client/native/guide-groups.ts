@@ -231,7 +231,8 @@ function clampIndex(index: number, length: number): number {
  * - `kind`：被拖入口的 kind；
  * - `target`：落点组；
  * - `index`：落点在目标组**渲染列表**里的下标（列表口径含被拖项，由调用方按
- *   DOM 顺序给出；插入前先把被拖项摘掉再把下标夹回范围）；
+ *   DOM 顺序给出；被拖项原本排在落点之前时，摘下它会让下标前移一位，插回前
+ *   先 `index -= 1` 修正，再夹回范围）；
  * - `lists`：各组的当前渲染顺序（{@link guideOrderedKinds} 的结果）。
  *
  * 落回原组原位置、或目标组非法时原样返回（引用相等 = 没有写入）。跨组时
@@ -246,16 +247,23 @@ export function guidePlaceKind(
 ): GuideGroupsState {
   if (!GUIDE_GROUP_IDS.has(target)) return state
   const source = guideGroupOf(state, kind)
-  // 先摘掉被拖项（列表口径含它），再按目标下标插回。
+  const sameGroup = source === target
   const sourceList = [...(lists[source] ?? [])].filter(candidate => candidate !== kind)
-  const targetList = source === target ? [...sourceList] : [...(lists[target] ?? [])].filter(candidate => candidate !== kind)
-  targetList.splice(clampIndex(index, targetList.length), 0, kind)
-  const sourceUnchanged = source === target || sameKinds(lists[source] ?? [], sourceList)
+  // 落点下标是「摘除前」的渲染列表口径（列表里仍含被拖项）。被拖项原本就排在
+  // 落点之前时，先摘掉它会让落点下标整体前移一位——插回前必须减 1（与
+  // guideMoveBlock 的 `if (fromIndex < to) to -= 1` 同一条修正）；跨组时目标
+  // 列表里没有它（源组是另一个数组），下标不用动。
+  const targetBefore = [...(lists[target] ?? [])]
+  const removedAt = targetBefore.indexOf(kind)
+  const insertAt = removedAt >= 0 && removedAt < index ? index - 1 : index
+  const targetList = sameGroup ? [...sourceList] : targetBefore.filter(candidate => candidate !== kind)
+  targetList.splice(clampIndex(insertAt, targetList.length), 0, kind)
+  const sourceUnchanged = sameGroup || sameKinds(lists[source] ?? [], sourceList)
   const targetUnchanged = sameKinds(lists[target] ?? [], targetList)
   const assigned = guideAssignKind(state, kind, target)
   if (assigned === state && sourceUnchanged && targetUnchanged) return state
   const kindOrders: Record<string, readonly string[]> = { ...state.kindOrders }
-  if (source !== target) writeOrder(kindOrders, source, sourceList)
+  if (!sameGroup) writeOrder(kindOrders, source, sourceList)
   writeOrder(kindOrders, target, targetList)
   return { ...assigned, kindOrders }
 }

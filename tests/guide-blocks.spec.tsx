@@ -813,6 +813,24 @@ describe('guide 分组（块顺序 + 组内入口顺序拖动 + 坏数据回退�
     expect(wire.updates).toHaveLength(1)
   })
 
+  it('组内向下拖动落位与指示线一致：丢到 files 之下 → terminal 紧贴 files 之后（不多下移一位）', async () => {
+    mountGuide()
+    const { service } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
+    // 指示线画在 files 之下：落位必须是 files 之后、search 之前。
+    dragTileToTile('terminal', 'files', 'after')
+    await flushMicrotasks()
+    expect(tileKindsOf('quickstart')).toEqual(['files', 'terminal', 'search'])
+    const patch = wire.updates[0]!['pluginSettings'] as {
+      guideGroups?: { kindOrders?: Record<string, string[]> }
+    }
+    expect(patch['guideGroups']?.['kindOrders']).toEqual({ quickstart: ['files', 'terminal', 'search'] })
+  })
+
   it('跨组插入到目标入口之前（不再只追加到组尾）：两组顺序段 + 归属一起更新，刷新后精确还原', async () => {
     const { root } = mountGuide()
     const { service } = fakeService()

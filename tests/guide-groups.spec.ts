@@ -250,6 +250,80 @@ describe('guide 分组（入口落位的纯变换）', () => {
   })
 })
 
+describe('guide 分组（落位与指示线一致：摘除被拖项后的下标修正）', () => {
+  /** 一份渲染顺序快照（与 guide-blocks 的 kindLists 同口径，含被拖项）。 */
+  const lists = (): Record<GuideGroupId, readonly string[]> => ({
+    quickstart: ['terminal', 'files', 'search'],
+    workbench: ['git', 'subagent', 'commands'],
+    atlas: ['sidechat', 'history', 'settings', 'webview'],
+    overflow: ['dsh-context'],
+  })
+
+  /**
+   * 指示线对应的落点下标（与 guide-blocks `resolveDropMarker` 同口径）：目标组
+   * 渲染列表（摘除前，含被拖项）里参照入口的下标，画在它之下则 +1。
+   */
+  const slotOf = (list: readonly string[], anchorKind: string, side: 'before' | 'after'): number =>
+    list.indexOf(anchorKind) + (side === 'after' ? 1 : 0)
+
+  it('组内向下拖到某入口下方：指示线在 files 之下 → terminal 落在 files 之后（不是再往后一位）', () => {
+    const order = lists().quickstart
+    const next = guidePlaceKind(
+      GUIDE_GROUPS_DEFAULT, 'terminal', 'quickstart', slotOf(order, 'files', 'after'), lists(),
+    )
+    // 指示线在 files 之下：结果必须紧贴 files，search 被顶到后面。
+    expect(guideOrderedKinds(next, 'quickstart', order)).toEqual(['files', 'terminal', 'search'])
+    expect(next.kindOrders['quickstart']).toEqual(['files', 'terminal', 'search'])
+  })
+
+  it('组内向下拖到某入口上方：指示线在 search 之上 → 原位置不动（白动，不写盘）', () => {
+    // e2e 复现布局：[新建终端, 搜索, 文件]，把「新建终端」丢到「搜索」的上边缘。
+    const before = ['terminal', 'search', 'files']
+    const next = guidePlaceKind(
+      GUIDE_GROUPS_DEFAULT, 'terminal', 'quickstart', slotOf(before, 'search', 'before'), { ...lists(), quickstart: before },
+    )
+    // terminal 本来就在 search 之上：摘掉再插回落点 = 顺序不变 → 同一引用。
+    expect(next).toBe(GUIDE_GROUPS_DEFAULT)
+    // 同组「指示线在最后一个入口之下」才会真移动到组尾（对照组，确认不是随手减 1）。
+    const tail = guidePlaceKind(
+      GUIDE_GROUPS_DEFAULT, 'terminal', 'quickstart', slotOf(before, 'files', 'after'), { ...lists(), quickstart: before },
+    )
+    expect(guideOrderedKinds(tail, 'quickstart', before)).toEqual(['search', 'files', 'terminal'])
+  })
+
+  it('组内向上拖：指示线在 terminal 之上 → search 落到组首；指示线在 files 之上 → 落在 terminal 之后', () => {
+    const order = lists().quickstart
+    const top = guidePlaceKind(GUIDE_GROUPS_DEFAULT, 'search', 'quickstart', slotOf(order, 'terminal', 'before'), lists())
+    expect(guideOrderedKinds(top, 'quickstart', order)).toEqual(['search', 'terminal', 'files'])
+    const middle = guidePlaceKind(GUIDE_GROUPS_DEFAULT, 'search', 'quickstart', slotOf(order, 'files', 'before'), lists())
+    expect(guideOrderedKinds(middle, 'quickstart', order)).toEqual(['terminal', 'search', 'files'])
+    // 越过一个入口再向下拖到组尾：指示线在最后一个入口之下 → 落到组尾。
+    const tail = guidePlaceKind(GUIDE_GROUPS_DEFAULT, 'terminal', 'quickstart', slotOf(order, 'search', 'after'), lists())
+    expect(guideOrderedKinds(tail, 'quickstart', order)).toEqual(['files', 'search', 'terminal'])
+  })
+
+  it('跨组插入到目标入口之前：目标组没有「摘除前移」问题，源组顺序同步摘掉', () => {
+    const order = lists()
+    const next = guidePlaceKind(
+      GUIDE_GROUPS_DEFAULT, 'files', 'atlas', slotOf(order.atlas, 'history', 'before'), order,
+    )
+    expect(guideOrderedKinds(next, 'atlas', ['sidechat', 'history', 'settings', 'webview', 'files']))
+      .toEqual(['sidechat', 'files', 'history', 'settings', 'webview'])
+    expect(guideOrderedKinds(next, 'quickstart', ['terminal', 'search'])).toEqual(['terminal', 'search'])
+    expect(next.assignments).toEqual({ files: 'atlas' })
+  })
+
+  it('跨组插入到目标入口之后：指示线在 history 之下 → 紧贴 history 之后（不越位）', () => {
+    const order = lists()
+    const next = guidePlaceKind(
+      GUIDE_GROUPS_DEFAULT, 'files', 'atlas', slotOf(order.atlas, 'history', 'after'), order,
+    )
+    expect(guideOrderedKinds(next, 'atlas', ['sidechat', 'history', 'settings', 'webview', 'files']))
+      .toEqual(['sidechat', 'history', 'files', 'settings', 'webview'])
+    expect(next.kindOrders['atlas']).toEqual(['sidechat', 'history', 'files', 'settings', 'webview'])
+  })
+})
+
 describe('guide 分组（块换位的纯变换）', () => {
   it('块换位：摘掉自己后插到目标下标（前缀位置即「插到某块之前」）', () => {
     // workbench 插到 quickstart 之前 → toIndex 0。
