@@ -319,6 +319,10 @@ export function registerStartLinks(ctx: Context, service: BetterSidebarService, 
     // 追加到相位根**末尾**：composer seat 在会话内容槽里，网格自然落在输入框下方。
     host = doc.createElement('div')
     host.setAttribute('data-dsh-start-links-host', '')
+    // 宿主相位根可能是 column + center 的 flex 容器：无宽度样式的 flex 项会收缩
+    // 成 fit-content，入口行的 width:100% 就没有确定宽度（平铺换行会算错）。
+    // 显式撑满（guide 分块的 portal 宿主同款处理），入口行自己整宽居中。
+    host.style.width = '100%'
     phaseRoot.appendChild(host)
     attachedTo = phaseRoot
     root = createRoot(host)

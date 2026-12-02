@@ -458,6 +458,59 @@ describe('guide 分组（组间拖动迁移 + 持久化）', () => {
     return node as HTMLElement
   }
 
+
+  /** 块标题（块拖动把手）。 */
+  function blockTitleEl(group: string): HTMLElement {
+    const node = document.querySelector(`div[data-dsh-guide-blocks] [data-dsh-guide-block-title="${group}"]`)
+    if (node === null) throw new Error(`missing guide block title: ${group}`)
+    return node as HTMLElement
+  }
+
+  /** 块的当前渲染顺序（DOM 顺序 = guideBlockOrder 的过滤结果）。 */
+  function blockIdOrder(): string[] {
+    return [...document.querySelectorAll('div[data-dsh-guide-blocks] section[data-dsh-guide-block]')]
+      .map(node => node.getAttribute('data-dsh-guide-block') ?? '')
+  }
+
+  /** jsdom 没有布局：给元素桩一个矩形，落点「之前/之后」才有确定语义。 */
+  function stubRect(el: Element, rect: { top: number; bottom: number; left: number; right: number }): void {
+    const value = {
+      ...rect,
+      width: rect.right - rect.left,
+      height: rect.bottom - rect.top,
+      x: rect.left,
+      y: rect.top,
+      toJSON: () => ({}),
+    } as unknown as DOMRect
+    Object.defineProperty(el, 'getBoundingClientRect', { value: () => value, configurable: true })
+  }
+
+  /** 块拖动：按住块标题 → 鼠标阈值拾起 → 移到参照块（桩矩形决定前/后）→ 松手。 */
+  function dragBlockGesture(from: string, hover: string, side: 'before' | 'after', release: 'up' | 'cancel' = 'up'): void {
+    act(() => { blockTitleEl(from).dispatchEvent(pointerEvent('pointerdown', { clientX: 10, clientY: 10 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointermove', { clientX: 40, clientY: 40 })) })
+    const hoverEl = blockEl(hover)
+    stubRect(hoverEl, side === 'after' ? { top: 0, bottom: 100, left: 0, right: 100 } : { top: 100, bottom: 200, left: 0, right: 100 })
+    const clientY = side === 'after' ? 90 : 50
+    act(() => { hoverEl.dispatchEvent(pointerEvent('pointermove', { clientX: 50, clientY })) })
+    if (release === 'cancel') {
+      act(() => { document.body.dispatchEvent(pointerEvent('pointercancel')) })
+      return
+    }
+    act(() => { hoverEl.dispatchEvent(pointerEvent('pointerup', { clientX: 50, clientY })) })
+  }
+
+  /** 入口拖动到另一个入口的前/后（桩矩形决定前/后，落点下标由 DOM 顺序得出）。 */
+  function dragTileToTile(kind: string, anchorKind: string, side: 'before' | 'after'): void {
+    act(() => { tileEl(kind).dispatchEvent(pointerEvent('pointerdown', { clientX: 10, clientY: 10 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointermove', { clientX: 40, clientY: 40 })) })
+    const anchor = tileEl(anchorKind)
+    stubRect(anchor, { top: 100, bottom: 146, left: 0, right: 200 })
+    const clientY = side === 'after' ? 140 : 110
+    act(() => { anchor.dispatchEvent(pointerEvent('pointermove', { clientX: 60, clientY })) })
+    act(() => { anchor.dispatchEvent(pointerEvent('pointerup', { clientX: 60, clientY })) })
+  }
+
   /** 鼠标拖动手势：down（拾起前）→ move（超阈值拾起）→ move 到落点（目标组
    *  高亮）→ up 落组（落组以松手位置命中的组为准——生产语义「松手落组」）。
    *  targetGroup=null 即落点在任何组之外（body 上松手）。 */
@@ -678,10 +731,177 @@ describe('guide 分组（组间拖动迁移 + 持久化）', () => {
     dragGesture('files', 'atlas')
     dragGesture('search', 'workbench')
     await flushMicrotasks()
-    expect(tileKindsOf('atlas')).toEqual(['files', 'sidechat', 'history', 'settings', 'webview'])
-    // 组内保持 guide order 升序：search(20) 在 git(30) 之前。
-    expect(tileKindsOf('workbench')).toEqual(['search', 'git', 'subagent', 'commands'])
+    // 投到块本体（没命中具体入口）= 追加到该组末尾：第一落组的位置保留，
+    // 第二次落组基于最新 assignments 再追加（不再按注册表 order 重排）。
+    expect(tileKindsOf('atlas')).toEqual(['sidechat', 'history', 'settings', 'webview', 'files'])
+    expect(tileKindsOf('workbench')).toEqual(['git', 'subagent', 'commands', 'search'])
     const patch = wire.updates.at(-1)!['pluginSettings'] as { guideGroups?: { assignments?: Record<string, string> } }
     expect(patch['guideGroups']?.['assignments']).toEqual({ files: 'atlas', search: 'workbench' })
   })
+
+/**
+ * 块顺序拖动 / 组内入口排序 / 跨组精确插入 / 坏数据回退。手势语义与上面同款
+ * （pointerdown → 超阈值拾起 → move 出指示线 → up 落位），只是落点从「块本体」
+ * 细化到「某个具体入口的前/后」。jsdom 无布局，落点前/后由桩矩形决定。
+ */
+describe('guide 分组（块顺序 + 组内入口顺序拖动 + 坏数据回退）', () => {
+  it('块拖动：标题是把手（不与入口拖动冲突），拖动中块半透明 + 参照块前侧指示线，松手换序并持久化，刷新后保持', async () => {
+    const { root } = mountGuide()
+    const { service, openTab } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(blockIdOrder()).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
+    // 拖动中：被拖块半透明，参照块拿到「插入到它之前」的指示线。
+    act(() => { blockTitleEl('workbench').dispatchEvent(pointerEvent('pointerdown', { clientX: 10, clientY: 10 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointermove', { clientX: 40, clientY: 40 })) })
+    expect(blockEl('workbench').className).toContain('blockDragging')
+    stubRect(blockEl('quickstart'), { top: 100, bottom: 200, left: 0, right: 100 })
+    act(() => { blockEl('quickstart').dispatchEvent(pointerEvent('pointermove', { clientX: 50, clientY: 50 })) })
+    expect(blockEl('quickstart').className).toContain('blockDropBefore')
+    expect(blockEl('quickstart').className).not.toContain('blockDropAfter')
+    expect(blockEl('workbench').className).toContain('blockDragging')
+    act(() => { blockEl('quickstart').dispatchEvent(pointerEvent('pointerup', { clientX: 50, clientY: 50 })) })
+    await flushMicrotasks()
+    expect(blockEl('workbench').className).not.toContain('blockDragging')
+    expect(blockEl('quickstart').className).not.toContain('blockDropBefore')
+    // workbench 挪到最前：DOM 顺序即持久化顺序。
+    expect(blockIdOrder()).toEqual(['workbench', 'quickstart', 'atlas', 'overflow'])
+    // 块拖动不改归属与组内顺序（三段各自独立）。
+    const patch = wire.updates.at(-1)!['pluginSettings'] as {
+      guideGroups?: { assignments?: Record<string, string>; blockOrder?: string[]; kindOrders?: unknown }
+    }
+    expect(patch['guideGroups']?.['blockOrder']).toEqual(['workbench', 'quickstart', 'atlas', 'overflow'])
+    expect(patch['guideGroups']?.['assignments']).toEqual({})
+    expect(patch['guideGroups']?.['kindOrders']).toBeUndefined()
+    // 拾起过的手势吞掉随后的点击：松手不算打开任何入口。
+    act(() => { tileEl('git').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    expect(openTab).not.toHaveBeenCalled()
+    // 「刷新 / 重启后保持」：同一 wire 文档重新挂载，块顺序读回即渲染。
+    act(() => { dispose(); root.remove() })
+    mountGuide()
+    let dispose2: () => void = () => {}
+    act(() => { dispose2 = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose2)
+    await flush()
+    expect(blockIdOrder()).toEqual(['workbench', 'quickstart', 'atlas', 'overflow'])
+  })
+
+  it('组内入口排序：拖到同组另一个入口之后，顺序与 kindOrders 一起持久化', async () => {
+    mountGuide()
+    const { service } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
+    dragTileToTile('search', 'terminal', 'after')
+    await flushMicrotasks()
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'search', 'files'])
+    expect(wire.updates).toHaveLength(1)
+    const patch = wire.updates[0]!['pluginSettings'] as {
+      guideGroups?: { assignments?: Record<string, string>; blockOrder?: string[]; kindOrders?: Record<string, string[]> }
+    }
+    expect(patch['guideGroups']?.['kindOrders']).toEqual({ quickstart: ['terminal', 'search', 'files'] })
+    expect(patch['guideGroups']?.['assignments']).toEqual({})
+    expect(patch['guideGroups']?.['blockOrder']).toBeUndefined()
+    // 同组拖回原位是白动：不产生新写入。
+    dragTileToTile('files', 'search', 'after')
+    await flushMicrotasks()
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'search', 'files'])
+    expect(wire.updates).toHaveLength(1)
+  })
+
+  it('跨组插入到目标入口之前（不再只追加到组尾）：两组顺序段 + 归属一起更新，刷新后精确还原', async () => {
+    const { root } = mountGuide()
+    const { service } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(tileKindsOf('atlas')).toEqual(['sidechat', 'history', 'settings', 'webview'])
+    dragTileToTile('files', 'history', 'before')
+    await flushMicrotasks()
+    expect(tileKindsOf('atlas')).toEqual(['sidechat', 'files', 'history', 'settings', 'webview'])
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'search'])
+    const patch = wire.updates[0]!['pluginSettings'] as {
+      guideGroups?: { assignments?: Record<string, string>; kindOrders?: Record<string, string[]> }
+    }
+    expect(patch['guideGroups']?.['assignments']).toEqual({ files: 'atlas' })
+    expect(patch['guideGroups']?.['kindOrders']?.['atlas'])
+      .toEqual(['sidechat', 'files', 'history', 'settings', 'webview'])
+    expect(patch['guideGroups']?.['kindOrders']?.['quickstart']).toEqual(['terminal', 'search'])
+    // 重新挂载（刷新等价）：插入位置与组内顺序都从持久化读回。
+    act(() => { dispose(); root.remove() })
+    mountGuide()
+    let dispose2: () => void = () => {}
+    act(() => { dispose2 = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose2)
+    await flush()
+    expect(tileKindsOf('atlas')).toEqual(['sidechat', 'files', 'history', 'settings', 'webview'])
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'search'])
+  })
+
+  it('坏数据回退：块顺序 / 组内顺序 / 归属任一段坏值按段丢弃回默认，坏数据不炸开始页', async () => {
+    wire.view = {
+      value: {
+        pluginSettings: {
+          guideGroups: {
+            assignments: { git: 'nope' },
+            blockOrder: ['atlas', 42, 'nope'],
+            kindOrders: { atlas: 'nope', 'bad-group': ['git'], workbench: ['commands'] },
+          },
+        },
+      },
+      revision: 7,
+    }
+    mountGuide()
+    const { service, openTab } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+    disposers.push(dispose)
+    await flush()
+    // 块顺序段只丢非法项（atlas 提到最前、其余按默认补齐）；归属坏值丢弃 → git 回工坊；
+    // 组内顺序段保留合法条目（workbench 里 commands 提前）。
+    expect(blockIdOrder()).toEqual(['atlas', 'quickstart', 'workbench', 'overflow'])
+    expect(tileKindsOf('workbench')).toEqual(['commands', 'git', 'subagent'])
+    // 仍然可点（页面没被坏数据炸掉）。
+    clickTile('git')
+    expect(openTab).toHaveBeenLastCalledWith({ type: 'git' })
+    // 整段坏值（非对象）回默认布局。
+    act(() => { dispose() })
+    for (const node of document.querySelectorAll('[data-dsh-test-slot]')) node.remove()
+    wire.view = { value: { pluginSettings: { guideGroups: { blockOrder: 'garbage', kindOrders: 7, assignments: [] } } }, revision: 7 }
+    mountGuide()
+    let dispose2: () => void = () => {}
+    act(() => { dispose2 = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose2)
+    await flush()
+    expect(blockIdOrder()).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
+  })
+
+  it('块拖动被 pointercancel 中断：无写入、顺序回原样、无半透明/指示线残留', async () => {
+    mountGuide()
+    const { service } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    dragBlockGesture('atlas', 'quickstart', 'before', 'cancel')
+    await flushMicrotasks()
+    expect(blockIdOrder()).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
+    expect(wire.updates).toHaveLength(0)
+    expect(blockEl('atlas').className).not.toContain('blockDragging')
+    expect(blockEl('quickstart').className).not.toContain('blockDropBefore')
+    // 松手在无效区域（块之外）：同样不写入。
+    act(() => { blockTitleEl('atlas').dispatchEvent(pointerEvent('pointerdown', { clientX: 10, clientY: 10 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointermove', { clientX: 40, clientY: 40 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointerup', { clientX: 40, clientY: 40 })) })
+    await flushMicrotasks()
+    expect(blockIdOrder()).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
+    expect(wire.updates).toHaveLength(0)
+  })
+})
 })

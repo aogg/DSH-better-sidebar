@@ -129,6 +129,8 @@ describe('hero start links（开始页快捷入口）', () => {
       ])
       const host = document.querySelector('[data-dsh-start-links-host]')
       expect(host, '入口行宿主必须存在').not.toBeNull()
+      // 宿主 flex 根里撑满（否则 fit-content 收缩，平铺换行算错宽度）。
+      expect((host as HTMLElement).style.width).toBe('100%')
       // 追加到相位根末尾：composer seat 的下一个兄弟就是它。
       expect(phaseRoot.getAttribute('data-phase')).toBe('hero')
       const composer = phaseRoot.querySelector('[data-composer-seat]')

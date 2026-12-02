@@ -33,14 +33,18 @@
  *
  * Drag-to-reassign (the phone home screen's press-and-drag): pointer events on
  * the whole tile — press-and-hold (or move past a small threshold with the
- * mouse) picks the tile up, moving highlights the group under the pointer, and
- * releasing lands the tile in the highlighted group; the landing is persisted
- * through `pluginSettings.guideGroups` (see guide-groups.ts) so it survives
+ * mouse) picks the tile up, moving highlights the group AND the exact insertion
+ * gap under the pointer (a line on the tile the drop would land before/after),
+ * and releasing lands the tile there — cross-group drops insert at the hovered
+ * slot instead of always appending. The block title is the second drag handle:
+ * pressing it picks up the whole block and moves it in the container's order.
+ * Both landings are persisted through `pluginSettings.guideGroups` (see
+ * guide-groups.ts: `assignments` + `blockOrder` + `kindOrders`) so they survive
  * refreshes and restarts. An interrupted drag (pointercancel, release outside
- * every group, or the browser taking the gesture back for scrolling) is a
- * no-op — the tile never left its group, so nothing to undo. A drag that has
- * picked up swallows exactly the click that follows its release, so landing a
- * tile never also opens it.
+ * every group, or the browser taking the gesture back for scrolling) writes
+ * nothing — the DOM never moved optimistically, so the order stays as it was.
+ * A drag that has picked up swallows exactly the click that follows its
+ * release, so landing a tile never also opens it.
  *
  * Contract boundaries:
  * - only the host's published `data-*` hooks are consumed
@@ -80,8 +84,11 @@ import {
   GUIDE_GROUP_ORDER,
   GUIDE_GROUPS_DEFAULT,
   GUIDE_GROUPS_SETTING_KEY,
-  guideAssignKind,
+  guideBlockOrder,
   guideGroupOf,
+  guideMoveBlock,
+  guideOrderedKinds,
+  guidePlaceKind,
   parseGuideGroups,
   type GuideGroupId,
   type GuideGroupsState,
@@ -255,15 +262,28 @@ function persistedGuideGroups(view: SettingsView | undefined): GuideGroupsState 
  * last-write-wins seam. A failed write is logged and the UI keeps its local
  * optimistic draft (the next landing re-reads fresh). Never awaited by the
  * caller: a drag lands instantly in the DOM, persistence chases it.
+ *
+ * The payload carries all three segments (assignments / blockOrder /
+ * kindOrders) with the default ones pruned so a stock layout writes the same
+ * minimal `{ assignments: {} }` shape the old version wrote. `guideGroups` is
+ * replaced wholesale, so the local state is the whole truth.
  */
 let persistQueue: Promise<void> = Promise.resolve()
 function persistGuideGroups(next: GuideGroupsState): void {
+  const payload: Record<string, unknown> = { assignments: { ...next.assignments } }
+  const blockOrder = guideBlockOrder(next)
+  if (blockOrder !== GUIDE_GROUP_ORDER) payload['blockOrder'] = [...blockOrder]
+  const kindOrders: Record<string, readonly string[]> = {}
+  for (const [group, list] of Object.entries(next.kindOrders)) {
+    if (list.length > 0) kindOrders[group] = [...list]
+  }
+  if (Object.keys(kindOrders).length > 0) payload['kindOrders'] = kindOrders
   persistQueue = persistQueue.then(async () => {
     const view = await api.settingsGet()
     const pluginSettings: Record<string, unknown> = {
       ...(view?.value as { pluginSettings?: Record<string, unknown> } | undefined)?.pluginSettings,
     }
-    pluginSettings[GUIDE_GROUPS_SETTING_KEY] = { assignments: { ...next.assignments } }
+    pluginSettings[GUIDE_GROUPS_SETTING_KEY] = payload
     await api.settingsUpdate({ pluginSettings })
   }).catch((error: unknown) => {
     console.error('[dsh-better-sidebar] guide groups write failed — keeping the local draft', error)
@@ -276,17 +296,103 @@ const PICKUP_HOLD_MS = 260
 /** Mouse-move pickup threshold in px (a desktop drag picks up without waiting). */
 const PICKUP_MOVE_PX = 8
 
+/**
+ * What a gesture is carrying: a single entry (dragged to another slot / group)
+ * or a whole group block (dragged to another position in the container). The
+ * block handle is the block TITLE, so the two gestures can never start from the
+ * same element.
+ */
+type DragSubject = { type: 'tile'; kind: string } | { type: 'block'; group: GuideGroupId }
+
+/**
+ * The landing under the pointer:
+ * - `group` — the group the pointer is over (block drag: the block it would be
+ *   inserted next to);
+ * - `after` — insert after (true) or before (false) the hovered element;
+ * - `index` — the insertion slot in the TARGET GROUP's rendered list (the
+ *   pre-removal list still contains the dragged entry, `guidePlaceKind` strips
+ *   it before splicing);
+ * - `anchorKind` — the entry the indicator line is drawn on (absent on a block
+ *   drag, where the anchor is the block itself).
+ */
+interface DropMarker {
+  group: GuideGroupId
+  after: boolean
+  index: number
+  anchorKind?: string
+}
+
 /** An in-flight drag gesture (identity of the pointer that started it). */
 interface DragSession {
-  kind: string
+  subject: DragSubject
   pointerId: number
   pointerType: string
   startX: number
   startY: number
   /** The press-and-hold timer (cleared on pickup, release or cancel). */
   holdTimer: number
-  /** Whether the tile has been picked up (drag visuals + click swallow). */
+  /** Whether the tile/block has been picked up (drag visuals + click swallow). */
   picked: boolean
+}
+
+/** `data-dsh-guide-block` 的取值是不是合法组 id（DOM 只回读自己写出去的值）。 */
+function guideGroupIdOf(element: Element): GuideGroupId | undefined {
+  const raw = element.getAttribute('data-dsh-guide-block')
+  if (raw === null) return undefined
+  return GUIDE_GROUP_ORDER.find(id => id === raw)
+}
+
+/**
+ * 指针是否落在元素「之后」：先判纵向出界（上一行/下一行），行内再比横向
+ * 中线。块是 flex-wrap 的多列布局，两个方向都要看。
+ */
+function pointerAfterElement(element: Element, event: PointerEvent): boolean {
+  const rect = element.getBoundingClientRect()
+  if (event.clientY < rect.top) return false
+  if (event.clientY > rect.bottom) return true
+  return event.clientX >= rect.left + rect.width / 2
+}
+
+/** 入口是纵向列表行，落点前后只比纵向中线（横向是整行）。 */
+function pointerAfterTile(element: Element, event: PointerEvent): boolean {
+  const rect = element.getBoundingClientRect()
+  if (event.clientY < rect.top) return false
+  if (event.clientY > rect.bottom) return true
+  return event.clientY >= rect.top + rect.height / 2
+}
+
+/** 块内全部入口（渲染顺序 = DOM 顺序，落位下标直接来自这里）。 */
+function tilesOfBlock(block: Element): HTMLElement[] {
+  return [...block.querySelectorAll<HTMLElement>('[data-dsh-guide-tile]')]
+}
+
+/** 一次落点解析：指针命中的块 / 入口 → {@link DropMarker}，命中无效区域给 undefined。 */
+function resolveDropMarker(subject: DragSubject, event: PointerEvent, target: EventTarget | null): DropMarker | undefined {
+  const element = target instanceof Element ? target : null
+  const blockElement = element?.closest<HTMLElement>('[data-dsh-guide-block]')
+  if (blockElement === null || blockElement === undefined) return undefined
+  const group = guideGroupIdOf(blockElement)
+  if (group === undefined) return undefined
+  const blockAfter = pointerAfterElement(blockElement, event)
+  // 块拖动：落点是「某块的前/后」，插入位置由调用方按完整块顺序换算。
+  if (subject.type === 'block') return { group, after: blockAfter, index: 0 }
+  const tiles = tilesOfBlock(blockElement)
+  const tileElement = element?.closest<HTMLElement>('[data-dsh-guide-tile]')
+  if (tileElement !== null && tileElement !== undefined && blockElement.contains(tileElement)) {
+    const at = tiles.indexOf(tileElement)
+    const after = pointerAfterTile(tileElement, event)
+    const kind = tileElement.getAttribute('data-dsh-guide-tile') ?? undefined
+    return {
+      group,
+      after,
+      index: (at < 0 ? tiles.length : at + (after ? 1 : 0)),
+      ...(kind !== undefined ? { anchorKind: kind } : {}),
+    }
+  }
+  // 落在块内但不在入口上（标题 / 间距）：追加到组尾（与旧行为一致）。
+  const last = tiles[tiles.length - 1]
+  const anchorKind = last?.getAttribute('data-dsh-guide-tile') ?? undefined
+  return { group, after: true, index: tiles.length, ...(anchorKind !== undefined ? { anchorKind } : {}) }
 }
 
 /**
@@ -295,21 +401,26 @@ interface DragSession {
  * re-read on every render, and the component subscribes to both the registry
  * (register/dispose) and the state/pref store (the side-card enable switches)
  * so the blocks keep mirroring the stock guide's membership. The persisted
- * assignment state lands asynchronously after mount (default layout first —
- * the start page never waits on settings); a drag landing updates it
- * optimistically and queues the persistence write.
+ * layout (assignments + block order + per-group entry order) lands
+ * asynchronously after mount (default layout first — the start page never waits
+ * on settings); a drag landing updates it optimistically and queues the
+ * persistence write.
  */
 function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
   const { ctx, service } = props
   const [, bump] = useReducer((count: number) => count + 1, 0)
   const [groups, setGroups] = useState<GuideGroupsState>(GUIDE_GROUPS_DEFAULT)
-  const [draggingKind, setDraggingKind] = useState<string | undefined>()
-  const [dropTarget, setDropTarget] = useState<GuideGroupId | undefined>()
+  const [dragging, setDragging] = useState<DragSubject | undefined>()
+  const [dropMarker, setDropMarker] = useState<DropMarker | undefined>()
   const sessionRef = useRef<DragSession | undefined>(undefined)
   /** Mirror of the latest groups state — a drag session outlives renders, so
-   *  its landing must compute from the CURRENT assignments, not the closure. */
+   *  its landing must compute from the CURRENT state, not the closure. */
   const groupsRef = useRef(groups)
   groupsRef.current = groups
+  /** Mirror of the rendered per-group entry order (the list `index` refers to). */
+  const kindListsRef = useRef<Record<GuideGroupId, string[]>>({
+    quickstart: [], workbench: [], atlas: [], overflow: [],
+  })
   /** Drag pick-ups swallow the click that follows release until this instant. */
   const swallowClickUntilRef = useRef(0)
   const releaseListenersRef = useRef<(() => void) | undefined>(undefined)
@@ -320,9 +431,9 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
     return () => { offRegistry(); offPrefs() }
   }, [service, bump])
 
-  // The persisted assignment state: read once after mount; any failure (route
-  // rejected, malformed blob) silently keeps the default layout — the start
-  // page must never wait on settings, let alone break on them.
+  // The persisted layout: read once after mount; any failure (route rejected,
+  // malformed blob) silently keeps the default layout — the start page must
+  // never wait on settings, let alone break on them.
   useEffect(() => {
     let alive = true
     api.settingsGet()
@@ -334,21 +445,41 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
   // the document-level listeners so the gesture cannot outlive the portal.
   useEffect(() => () => { releaseListenersRef.current?.() }, [])
 
-  const landTile = (kind: string, group: GuideGroupId): void => {
-    const next = guideAssignKind(groupsRef.current, kind, group)
+  /** Apply one landing: mutate local state (optimistic) + queue the write. */
+  const commit = (next: GuideGroupsState): void => {
     if (next === groupsRef.current) return
     setGroups(next)
     groupsRef.current = next
     persistGuideGroups(next)
   }
 
-  const endDrag = (landed: GuideGroupId | undefined): void => {
+  /** Entry landing: group + precise slot from the pointer. */
+  const landTile = (kind: string, marker: DropMarker): void => {
+    commit(guidePlaceKind(groupsRef.current, kind, marker.group, marker.index, kindListsRef.current))
+  }
+
+  /**
+   * Block landing: the marker names the block the pointer was over and which
+   * side of it; convert to the "after removal" index `guideMoveBlock` takes.
+   * The full order is used (empty, unrendered groups keep their slot).
+   */
+  const landBlock = (from: GuideGroupId, marker: DropMarker): void => {
+    const current = groupsRef.current
+    const order = guideBlockOrder(current)
+    const fromIndex = order.indexOf(from)
+    const hoverIndex = order.indexOf(marker.group)
+    if (fromIndex < 0 || hoverIndex < 0) return
+    let to = hoverIndex + (marker.after ? 1 : 0)
+    if (fromIndex < to) to -= 1
+    commit(guideMoveBlock(current, from, to))
+  }
+
+  const endDrag = (session: DragSession | undefined, marker: DropMarker | undefined): void => {
     releaseListenersRef.current?.()
     releaseListenersRef.current = undefined
-    const session = sessionRef.current
     sessionRef.current = undefined
-    setDraggingKind(undefined)
-    setDropTarget(undefined)
+    setDragging(undefined)
+    setDropMarker(undefined)
     if (session === undefined) return
     if (session.holdTimer !== undefined) clearTimeout(session.holdTimer)
     if (!session.picked) return
@@ -356,14 +487,18 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
     // landing must never also open the tile); the swallow window expires on
     // its own, so a lost click event cannot poison the NEXT real click.
     swallowClickUntilRef.current = Date.now() + 600
-    if (landed !== undefined) landTile(session.kind, landed)
+    // 落点为无效区域（pointercancel / 松手在块外）即不落地：DOM 从未乐观改动，
+    // 顺序天然保持原样，也不产生任何写入。
+    if (marker === undefined) return
+    if (session.subject.type === 'block') landBlock(session.subject.group, marker)
+    else landTile(session.subject.kind, marker)
   }
 
   const attachSession = (session: DragSession): () => void => {
     const pick = (): void => {
       if (session.picked) return
       session.picked = true
-      setDraggingKind(session.kind)
+      setDragging(session.subject)
     }
     const onMove = (event: PointerEvent): void => {
       if (event.pointerId !== session.pointerId) return
@@ -371,29 +506,21 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
         // Touch hands the gesture back to scrolling (the browser finishes it
         // with a pointercancel — an interrupted drag is a no-op anyway);
         // a mouse picks up as soon as it moves past the threshold.
-        if (session.pointerType !== 'mouse') { endDrag(undefined); return }
+        if (session.pointerType !== 'mouse') { endDrag(session, undefined); return }
         const moved = Math.hypot(event.clientX - session.startX, event.clientY - session.startY)
         if (moved >= PICKUP_MOVE_PX) pick()
         return
       }
-      const block = event.target instanceof Element
-        ? event.target.closest<HTMLElement>('[data-dsh-guide-block]')
-        : null
-      const target = block?.getAttribute('data-dsh-guide-block') as GuideGroupId | undefined ?? undefined
-      setDropTarget(target)
+      setDropMarker(resolveDropMarker(session.subject, event, event.target))
     }
     const onUp = (event: PointerEvent): void => {
       if (event.pointerId !== session.pointerId) return
-      if (!session.picked) { endDrag(undefined); return }
-      // 落组以松手位置为准（手机桌面「松手落组」）：松手点命中的组收货，
-      // move 只负责沿途的高亮预览。
-      const block = event.target instanceof Element
-        ? event.target.closest<HTMLElement>('[data-dsh-guide-block]')
-        : null
-      const landed = block?.getAttribute('data-dsh-guide-block') as GuideGroupId | undefined ?? undefined
-      endDrag(landed)
+      if (!session.picked) { endDrag(session, undefined); return }
+      // 落点以松手位置为准（手机桌面「松手落组」）：松手点命中的块/入口收货，
+      // move 只负责沿途的高亮与指示线预览。
+      endDrag(session, resolveDropMarker(session.subject, event, event.target))
     }
-    const onCancel = (): void => { endDrag(undefined) }
+    const onCancel = (): void => { endDrag(session, undefined) }
     document.addEventListener('pointermove', onMove)
     document.addEventListener('pointerup', onUp)
     document.addEventListener('pointercancel', onCancel)
@@ -404,11 +531,11 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
     }
   }
 
-  const onTilePointerDown = (tile: GuideTile, event: React.PointerEvent<HTMLButtonElement>): void => {
+  const beginSession = (subject: DragSubject, event: React.PointerEvent<HTMLElement>): void => {
     if (event.button !== 0) return
     if (sessionRef.current !== undefined) return
     const session: DragSession = {
-      kind: tile.kind,
+      subject,
       pointerId: event.pointerId,
       pointerType: event.pointerType,
       startX: event.clientX,
@@ -416,7 +543,7 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
       holdTimer: window.setTimeout(() => {
         if (sessionRef.current === session) {
           session.picked = true
-          setDraggingKind(session.kind)
+          setDragging(session.subject)
         }
       }, PICKUP_HOLD_MS),
       picked: false,
@@ -430,35 +557,82 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
     tile.open()
   }
 
+  // 分组成员：合成终端 tile 先按它的落组进组（组内默认首位），其余注册表
+  // tile 按 kind 的归属进组。
   const registryTiles = collectGuideTiles(ctx, service)
   const synthesized = terminalTile(ctx, service)
-  const blocks: GuideBlock[] = GUIDE_GROUP_ORDER.map(id => ({
+  const members: Record<GuideGroupId, GuideTile[]> = { quickstart: [], workbench: [], atlas: [], overflow: [] }
+  const tileByKind = new Map<string, GuideTile>([[TERMINAL_KIND, synthesized]])
+  members[guideGroupOf(groups, TERMINAL_KIND)].push(synthesized)
+  for (const tile of registryTiles) {
+    members[guideGroupOf(groups, tile.kind)].push(tile)
+    tileByKind.set(tile.kind, tile)
+  }
+  const kindLists = {} as Record<GuideGroupId, string[]>
+  for (const id of GUIDE_GROUP_ORDER) {
+    kindLists[id] = guideOrderedKinds(groups, id, members[id].map(tile => tile.kind))
+  }
+  kindListsRef.current = kindLists
+  // 块顺序来自持久化（缺省即 GUIDE_GROUP_ORDER）；空组整块不渲染，但顺序里
+  // 保留位次（块落位的下标按完整顺序换算）。
+  const blocks: GuideBlock[] = guideBlockOrder(groups).map(id => ({
     id,
     title: t(GROUP_TITLE_KEY[id]),
-    tiles: [
-      ...(guideGroupOf(groups, TERMINAL_KIND) === id ? [synthesized] : []),
-      ...registryTiles.filter(tile => guideGroupOf(groups, tile.kind) === id),
-    ],
+    tiles: kindLists[id]
+      .map(kind => tileByKind.get(kind))
+      .filter((tile): tile is GuideTile => tile !== undefined),
   }))
+
+  const blockClassName = (block: GuideBlock): string => {
+    const parts = [css.block]
+    if (dragging?.type === 'block') {
+      if (dragging.group === block.id) parts.push(css.blockDragging)
+      // 落点指示线画在参照块的前/后（拖动中指针命中的块）。
+      if (dropMarker !== undefined && dropMarker.group === block.id) {
+        parts.push(dropMarker.after ? css.blockDropAfter : css.blockDropBefore)
+      }
+      return parts.join(' ')
+    }
+    if (dragging?.type === 'tile' && dropMarker !== undefined && dropMarker.group === block.id) {
+      parts.push(css.blockDropTarget)
+    }
+    return parts.join(' ')
+  }
+
+  const tileClassName = (block: GuideBlock, tile: GuideTile): string => {
+    const parts = [css.tile]
+    if (dragging?.type !== 'tile') return parts.join(' ')
+    if (dragging.kind === tile.kind) parts.push(css.tileDragging)
+    if (dropMarker !== undefined && dropMarker.group === block.id && dropMarker.anchorKind === tile.kind) {
+      parts.push(dropMarker.after ? css.tileDropAfter : css.tileDropBefore)
+    }
+    return parts.join(' ')
+  }
+
   return (
     <div className={css.container} data-dsh-guide-blocks="">
       {blocks.filter(block => block.tiles.length > 0).map(block => (
         <section
           key={block.id}
           data-dsh-guide-block={block.id}
-          className={draggingKind !== undefined && dropTarget === block.id ? `${css.block} ${css.blockDropTarget}` : css.block}
+          className={blockClassName(block)}
           aria-label={block.title}
         >
-          <div className={css.blockTitle}>{block.title}</div>
+          {/* 块标题本身就是拖动把手（块排序），与块内入口的拖动起点互不重叠。 */}
+          <div
+            className={css.blockTitle}
+            data-dsh-guide-block-title={block.id}
+            onPointerDown={(event) => { beginSession({ type: 'block', group: block.id }, event) }}
+          >{block.title}</div>
           <div className={css.blockGrid}>
             {block.tiles.map(tile => (
               <button
                 key={tile.kind}
                 type="button"
-                className={draggingKind === tile.kind ? `${css.tile} ${css.tileDragging}` : css.tile}
+                className={tileClassName(block, tile)}
                 data-dsh-guide-tile={tile.kind}
                 {...(tile.description !== undefined ? { title: tile.description() } : {})}
-                onPointerDown={(event) => { onTilePointerDown(tile, event) }}
+                onPointerDown={(event) => { beginSession({ type: 'tile', kind: tile.kind }, event) }}
                 onClick={() => { onTileClick(tile) }}
               >
                 <span className={css.tileIcon} aria-hidden="true">{tile.icon?.(20)}</span>
@@ -588,12 +762,10 @@ export function registerGuideBlocks(ctx: Context, service: BetterSidebarService)
       host.setAttribute('data-dsh-guide-blocks-host', '')
       // 宿主 guide 根是 column + center 的 flex 容器：无宽度样式的 flex 项会
       // 收缩成 fit-content（≈最宽子元素），.container 的 width:100% 只解析到
-      // 百来 px，minmax 网格永远只出一轨。显式撑满 flex 根修掉收缩根因。
+      // 百来 px，块永远只排得下一列。显式撑满 flex 根修掉收缩根因。
+      // （旧的 @container 跨行分档随「块宽按内容自适应」一起删掉了，这里不再
+      // 设 container-type——没有容器查询要它当锚。）
       host.style.width = '100%'
-      // .module.css 的 @container 按**最近的容器查询锚**取尺寸：host 自身设
-      // inline-size 容器（只约束行内尺寸、不影响高度生长），分块网格的
-      // 跨行分档才有正确的查询宽度。
-      host.style.setProperty('container-type', 'inline-size')
       rootElement.appendChild(host)
       const root = createRoot(host)
       // The boundary's crash path REMOVES the hide-rule (the stock entry list

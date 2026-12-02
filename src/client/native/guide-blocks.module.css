@@ -5,60 +5,68 @@
  * `tests/theme.spec.ts` 抓 `color:` 的令牌解析。宿主 guide 的原生入口列表被
  * 隐藏（见 guide-blocks.tsx 注入的那条规则），罗盘 hero 保留，本组件在 guide
  * 根末尾 portal 出「块 → tile」的分组结构：portal 宿主 div 由 tsx 内联
- * width:100% 撑满 flex 根（否则 flex 项收缩成 fit-content，见该处注释）并设
- * container-type:inline-size 作为本文件 @container 的查询锚。块是留白卡片
- * （16px 圆角 + layer-2 填充），auto-fit minmax(140px) 让块在窄侧栏并排两列
- * （更宽自动三列），块少时空轨坍缩、块均匀拉满可用宽度，960px 上限在超宽
- * 面板下保持居中观感；落单末块跨满整行的规则仅在 ≤443px 两列档生效
- * （444px 起三轨，3 块正好占满不需跨行）；tile 是放大版入口按钮（46px 高、
- * 20px 图标、13px 标签），块内为纵向列表行（一行一个、占满块宽），间隔刻度
- * 6/8/12。hover/focus 态用插件的交互令牌（写法对齐 sidebar/start-links.module.css）。
+ * width:100% 撑满 flex 根（否则 flex 项收缩成 fit-content，见该处注释）。
  *
- * 组间拖动（手机桌面按住拖动语义）：整 tile 可拾起，`.tileDragging` 是拾起
- * 后的半透明态，`.blockDropTarget` 是拖动中指针命中组的落点高亮（虚线描边
- * + 交互底色令牌）。`touch-action: pan-y` 保留触摸纵向滚动手势——手势被
- * 浏览器接管时以 pointercancel 收场，中断的拖动无损（回原组，无任何写入）。
+ * 块宽按内容自适应（用户口径：块里的文字被隐藏就加宽块，加宽后放不下下一个
+ * 块就换行）：`.container` 是 flex-wrap 容器，块的 flex-basis 是 auto（即
+ * 该组最宽一行入口的 max-content 宽），`min-width: min-content` 保证块内文字
+ * 永不被压到省略；一行放几个由容器宽度决定，剩余空间由 flex-grow 均分，
+ * 放不下的块自动换到下一行。960px 上限在超宽面板下保持居中观感。tile 是
+ * 放大版入口按钮（46px 高、20px 图标、13px 标签），块内为纵向列表行（一行
+ * 一个、占满块宽），间隔刻度 6/8/12。hover/focus 态用插件的交互令牌（写法
+ * 对齐 sidebar/start-links.module.css）。
+ *
+ * 拖动（手机桌面按住拖动语义）：
+ * - 块顺序：块标题 `.blockTitle` 是把手，`.blockDragging` 是拾起后的半透明
+ *   态，`.blockDropBefore/.blockDropAfter` 在参照块的前/后画指示线；
+ * - 组内 / 组间入口顺序：整 tile 可拾起，`.tileDragging` 半透明，
+ *   `.tileDropBefore/.tileDropAfter` 在落点入口的前/后画插入线，
+ *   `.blockDropTarget` 是目标组的高亮（虚线描边 + 交互底色）。
+ * 指示线只用 `--dsw-alias-*` 令牌。`touch-action: pan-y` 保留触摸纵向滚动手势
+ * ——手势被浏览器接管时以 pointercancel 收场，中断的拖动无损（顺序原样，
+ * 无任何写入）。
  */
 
 .container {
   width: 100%;
-  display: grid;
-  /* 140px 下限：~400px 侧栏并排两列，侧栏更宽时自动升三列。
-     auto-fit：块少时空轨坍缩，剩下的块均匀拉满可用宽度。 */
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: stretch;
   /* 超宽面板下网格不无限拉伸，保持居中观感。 */
   max-width: 960px;
   margin: 0 auto;
   gap: 12px;
-  align-content: center;
   padding: 4px 0 8px;
 }
 
-/* 落单末块跨满整行：仅在 ≤443px 的两列档需要（444px 起三轨，3 块正好
-   占满，宽面板上跨行反而会破相成「两块 + 一整行一块」）。查询锚是
-   tsx 里设了 container-type:inline-size 的 portal 宿主 div。 */
-@container (max-width: 443px) {
-  .container > :last-child:nth-child(odd) {
-    grid-column: 1 / -1;
-  }
-}
-
 .block {
+  /* flex-basis auto = 该组最宽入口的 max-content 宽（文字不被隐藏）；
+     flex-grow 让同行块铺满可用宽度；放不下时换行。 */
+  flex: 1 1 auto;
+  /* 内容下限：块永远至少能完整显示自己最宽的一行入口。 */
+  min-width: min-content;
+  max-width: 100%;
+  position: relative;
   border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2);
   border-radius: 16px;
   padding: 12px;
 }
 
+/* 块标题就是块拖动把手：光标 + 触摸纵向滚动语义，禁掉长按选中文字。 */
 .blockTitle {
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.05em;
   color: var(--dsw-alias-label-tertiary);
   padding: 2px 4px 8px;
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
 }
 
-/* 纵向列表行：tile 一行一个、占满块宽（窄块下两列并排才放得下）。 */
+/* 纵向列表行：tile 一行一个、占满块宽。 */
 .blockGrid {
   display: flex;
   flex-direction: column;
@@ -66,14 +74,13 @@
 }
 
 .tile {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-start;
   gap: 10px;
   width: 100%;
   min-height: 46px;
-  /* flex item 同样收 min-width，让 .tileLabel 的省略号有机会生效。 */
-  min-width: 0;
   padding: 10px 12px;
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 12px;
@@ -100,34 +107,72 @@
   flex: none;
 }
 
+/* 入口文字永不被隐藏（不出现省略号）：块宽按内容自适应，块至少和这行一样宽。 */
 .tileLabel {
   font-size: 13px;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-width: 0;
 }
 
 /* 宿主 ShortcutKeys 的 unboxed 键帽行（kbd 由 primitive 自带上色）：
-   推到列表行行尾，标签过长省略时也不挤压键帽。 */
+   推到列表行行尾。 */
 .tileKeys {
   margin-left: auto;
 }
 
-/* 组间拖动：拾起后的半透明态（tile 本体不动，视觉浮起靠降不透明度）。 */
+/* 拖动中：被拖块 / 被拖入口半透明（本体不动，视觉浮起）。 */
+.blockDragging,
 .tileDragging {
   opacity: 0.45;
 }
 
-/* 拖动中指针命中的落点组：虚线描边 + 交互底色（全部令牌，零字面量）。 */
+/* 拖动中指针命中的目标组：虚线描边 + 交互底色（全部令牌，零字面量）。 */
 .blockDropTarget {
   outline: 2px dashed var(--dsw-alias-border-l4);
   outline-offset: -2px;
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
+/* 落点插入指示线：块在 gap 里画一条 3px 强调线，入口在 gap 里画 2px。 */
+.blockDropBefore::before,
+.blockDropAfter::after,
+.tileDropBefore::before,
+.tileDropAfter::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 2px;
+  background: var(--dsw-alias-label-primary);
+  pointer-events: none;
+}
+
+.blockDropBefore::before {
+  top: -7px;
+  height: 3px;
+}
+
+.blockDropAfter::after {
+  bottom: -7px;
+  height: 3px;
+}
+
+.tileDropBefore::before,
+.tileDropAfter::after {
+  left: 4px;
+  right: 4px;
+  height: 2px;
+}
+
+.tileDropBefore::before {
+  top: -4px;
+}
+
+.tileDropAfter::after {
+  bottom: -4px;
+}
+
 /* 触摸侧保留纵向滚动手势：手势被浏览器接管时以 pointercancel 收场，
-   中断的拖动无损（回原组）。鼠标拖动不受影响。 */
+   中断的拖动无损（顺序原样）。鼠标拖动不受影响。 */
 .tile {
   touch-action: pan-y;
 }
