@@ -859,6 +859,8 @@ export const zh = {
   guideGroupWorkbench: '工坊',
   guideGroupAtlas: '万象',
   guideGroupOverflow: '更多',
+  // 空组块的空态提示（四个分组块恒渲染，空组不再整块隐藏）。
+  guideEmptyGroup: '暂无入口',
   commandsNewCommand: '新建命令',
   commandsNewRule: '新建脚本规则',
   commandsRefreshScripts: '刷新脚本',
@@ -1829,6 +1831,7 @@ export const en: Record<keyof typeof zh, string> = {
   guideGroupWorkbench: 'Workbench',
   guideGroupAtlas: 'Atlas',
   guideGroupOverflow: 'Overflow',
+  guideEmptyGroup: 'No entries yet',
   commandsNewCommand: 'New command',
   commandsNewRule: 'New script rule',
   commandsRefreshScripts: 'Refresh scripts',

@@ -374,8 +374,8 @@ export function guidePlaceKind(
 
 /**
  * 分组块换位（块拖动落位的纯变换）：`from` 挪到「摘掉自己之后」的第
- * `toIndex` 位。空块（没成员而不渲染）在顺序里保留位次，因此调用方给的下标
- * 必须换算出完整顺序里的位置。顺序没变时原样返回（引用相等 = 不写盘）。
+ * `toIndex` 位。空组（没成员但恒渲染空块）在顺序里同样保留位次，因此调用方给
+ * 的下标必须换算出完整顺序里的位置。顺序没变时原样返回（引用相等 = 不写盘）。
  */
 export function guideMoveBlock(state: GuideGroupsState, from: GuideGroupId, toIndex: number): GuideGroupsState {
   const order = [...guideBlockOrder(state)]

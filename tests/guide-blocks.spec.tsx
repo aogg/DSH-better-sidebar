@@ -140,6 +140,9 @@ const BASE_TABS: readonly TabDescriptor[] = [
   tabOf({ id: 'dsh-context', title: 'Context pack', order: 95 }),
 ]
 
+/** 只含已知 kind 的注册表：没有外部插件 kind →「更多」组零成员（空组场景）。 */
+const KNOWN_TABS: readonly TabDescriptor[] = BASE_TABS.filter(tab => tab.id !== 'dsh-context')
+
 interface ServiceOptions {
   tabs?: readonly TabDescriptor[]
   enabled?: Record<string, boolean>
@@ -220,6 +223,12 @@ function clickTile(kind: string): void {
   const node = document.querySelector(`div[data-dsh-guide-blocks] [data-dsh-guide-tile="${kind}"]`)
   if (node === null) throw new Error(`missing guide tile: ${kind}`)
   click(node)
+}
+
+/** portal 里分组块的渲染顺序（DOM 顺序 = guideBlockOrder，含空块）。 */
+function blockIdsOf(): string[] {
+  return [...document.querySelectorAll('div[data-dsh-guide-blocks] section[data-dsh-guide-block]')]
+    .map(node => node.getAttribute('data-dsh-guide-block') ?? '')
 }
 
 describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
@@ -587,26 +596,117 @@ describe('guide 分组（组间拖动迁移 + 持久化）', () => {
     expect(tileKindsOf('overflow')).toEqual(['dsh-context'])
   })
 
-  it('空组折叠：「更多」组无成员时整组不渲染', async () => {
+  it('四个分组块恒渲染：空「更多」块保留块与标题、块内出空态提示，其余非空组没有空态', async () => {
     mountGuide()
-    // 注册表只含已知 kind（无外部插件）：overflow 组零成员 → 整块剔除。
-    const { service } = fakeService({ tabs: [
-      tabOf({ id: 'editor', title: 'Editor', order: 5 }),
-      tabOf({ id: 'search', title: 'Search', order: 20 }),
-      tabOf({ id: 'git', title: 'Changes', order: 30 }),
-      tabOf({ id: 'subagent', title: 'Tasks', order: 40 }),
-      tabOf({ id: 'sidechat', title: 'Side chat', order: 50 }),
-      tabOf({ id: 'history', title: 'History', order: 60 }),
-      tabOf({ id: 'settings', title: 'Settings', order: 70 }),
-      tabOf({ id: 'webview', title: 'Webview pages', order: 80 }),
-      tabOf({ id: 'commands', title: 'Commands', order: 90 }),
-    ] })
+    // 注册表只含已知 kind（无外部插件）：overflow 组零成员，但块必须照常渲染。
+    const { service } = fakeService({ tabs: KNOWN_TABS })
     let dispose: () => void = () => {}
     act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
     disposers.push(dispose)
     await flush()
-    expect(document.querySelector('div[data-dsh-guide-blocks] section[data-dsh-guide-block="overflow"]')).toBeNull()
-    expect(document.querySelectorAll('div[data-dsh-guide-blocks] section[data-dsh-guide-block]')).toHaveLength(3)
+    expect(blockIdsOf()).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
+    const overflow = blockEl('overflow')
+    // 空块：块的 data 钩子 / 标题把手 / 组名都在，且带空态类（CSS 给最小命中宽度）。
+    expect(overflow.className).toContain('blockEmpty')
+    expect(overflow.querySelector('[data-dsh-guide-block-title="overflow"]')?.textContent).toBe(t('guideGroupOverflow'))
+    expect(overflow.textContent).toContain(t('guideGroupOverflow'))
+    const emptyHint = overflow.querySelector('[data-dsh-guide-empty="overflow"]')
+    expect(emptyHint, '空块必须有空态提示').not.toBeNull()
+    expect(emptyHint!.textContent).toBe(t('guideEmptyGroup'))
+    expect(tileKindsOf('overflow')).toEqual([])
+    // 有成员的组不显示空态提示。
+    for (const group of ['quickstart', 'workbench', 'atlas']) {
+      expect(blockEl(group).querySelector('[data-dsh-guide-empty]'), `${group} 不是空组`).toBeNull()
+      expect(blockEl(group).className).not.toContain('blockEmpty')
+    }
+  })
+
+  it('空「更多」块作为拖动落点：命中 data-dsh-guide-block、落点高亮生效，松手落组后空态消失并持久化', async () => {
+    const { root } = mountGuide()
+    const { service, openTab } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(tileKindsOf('overflow')).toEqual([])
+    // 拾起 files，指针移到空块上：空块识别为落点组并高亮。
+    act(() => { tileEl('files').dispatchEvent(pointerEvent('pointerdown', { clientX: 10, clientY: 10 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointermove', { clientX: 40, clientY: 40 })) })
+    act(() => { blockEl('overflow').dispatchEvent(pointerEvent('pointermove', { clientX: 60, clientY: 60 })) })
+    expect(blockEl('overflow').className).toContain('blockDropTarget')
+    // 松手在空态提示上（空块的子节点）：closest 命中块 → 落组。
+    const hint = blockEl('overflow').querySelector('[data-dsh-guide-empty="overflow"]')
+    expect(hint).not.toBeNull()
+    act(() => { hint!.dispatchEvent(pointerEvent('pointerup', { clientX: 60, clientY: 60 })) })
+    await flushMicrotasks()
+    expect(blockEl('overflow').className).not.toContain('blockDropTarget')
+    // 落组成功：入口出现在空组内，空态提示撤下；源组不再有它。
+    expect(tileKindsOf('overflow')).toEqual(['files'])
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'search'])
+    expect(blockEl('overflow').querySelector('[data-dsh-guide-empty]'), '非空后空态提示必须消失').toBeNull()
+    expect(openTab).not.toHaveBeenCalled()
+    const patch = wire.updates.at(-1)!['pluginSettings'] as {
+      guideGroups?: { assignments?: Record<string, string>; kindOrders?: Record<string, string[]> }
+    }
+    expect(patch['guideGroups']?.['assignments']).toEqual({ files: 'overflow' })
+    expect(patch['guideGroups']?.['kindOrders']?.['overflow']).toEqual(['files'])
+    expect(patch['guideGroups']?.['kindOrders']?.['quickstart']).toEqual(['terminal', 'search'])
+    // 刷新等价：读回持久化数据，入口仍在原本为空的「更多」组。
+    act(() => { dispose(); root.remove() })
+    mountGuide()
+    let dispose2: () => void = () => {}
+    act(() => { dispose2 = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose2)
+    await flush()
+    expect(tileKindsOf('overflow')).toEqual(['files'])
+  })
+
+  it('空组变非空后正常显示：注册表新增未知 kind → 空态消失、入口渲染；移除后回到空态', async () => {
+    mountGuide()
+    const tabs: TabDescriptor[] = [...KNOWN_TABS]
+    const { service, notify } = fakeService({ tabs })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(blockEl('overflow').querySelector('[data-dsh-guide-empty="overflow"]')).not.toBeNull()
+    // 外部插件注册一个未知 kind（默认落「更多」）：空态让位给入口。
+    tabs.push(tabOf({ id: 'dsh-context', title: 'Context pack', order: 95 }))
+    act(() => { notify() })
+    await flush()
+    expect(tileKindsOf('overflow')).toEqual(['dsh-context'])
+    expect(blockEl('overflow').querySelector('[data-dsh-guide-empty]')).toBeNull()
+    expect(blockEl('overflow').className).not.toContain('blockEmpty')
+    // 注册表再把它移除：组重新变空，空态提示回来（四块布局始终不变）。
+    tabs.splice(tabs.findIndex(tab => tab.id === 'dsh-context'), 1)
+    act(() => { notify() })
+    await flush()
+    expect(tileKindsOf('overflow')).toEqual([])
+    expect(blockEl('overflow').querySelector('[data-dsh-guide-empty="overflow"]')).not.toBeNull()
+    expect(blockIdsOf()).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
+  })
+
+  it('空块本身可拖动排序：空「更多」块标题是把手，拖到最前并持久化，刷新后顺序保持', async () => {
+    const { root } = mountGuide()
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(blockIdsOf()).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
+    dragBlockGesture('overflow', 'quickstart', 'before')
+    await flushMicrotasks()
+    expect(blockIdsOf()).toEqual(['overflow', 'quickstart', 'workbench', 'atlas'])
+    const patch = wire.updates.at(-1)!['pluginSettings'] as { guideGroups?: { blockOrder?: string[] } }
+    expect(patch['guideGroups']?.['blockOrder']).toEqual(['overflow', 'quickstart', 'workbench', 'atlas'])
+    // 刷新等价：空块的新位次从持久化读回。
+    act(() => { dispose(); root.remove() })
+    mountGuide()
+    let dispose2: () => void = () => {}
+    act(() => { dispose2 = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose2)
+    await flush()
+    expect(blockIdsOf()).toEqual(['overflow', 'quickstart', 'workbench', 'atlas'])
   })
 
   it('鼠标拖动落组：阈值拾起 → 目标组高亮 → 松手落组，DOM 换组且 patch 持久化 pluginSettings.guideGroups', async () => {

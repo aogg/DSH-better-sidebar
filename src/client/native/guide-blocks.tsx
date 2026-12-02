@@ -29,7 +29,10 @@
  *   external plugins' kinds (e.g. `dsh-context`) and any builtin the defaults
  *   do not name. Known kinds click through `openStartLink` (the hero row's
  *   exact open paths); unknown/external kinds click `service.openTab({ type })`.
- *   An empty group renders nothing (the whole section is dropped).
+ *   EVERY group always renders its block, title included — an empty one shows
+ *   a muted「暂无入口」line instead of disappearing, so the four-block layout
+ *   stays stable and the empty block remains a usable drag target (its
+ *   `data-dsh-guide-block` still resolves, its grid simply has no tile rows).
  *
  * Drag-to-reassign (the phone home screen's press-and-drag): pointer events on
  * the whole tile — press-and-hold (or move past a small threshold with the
@@ -460,7 +463,8 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
   /**
    * Block landing: the marker names the block the pointer was over and which
    * side of it; convert to the "after removal" index `guideMoveBlock` takes.
-   * The full order is used (empty, unrendered groups keep their slot).
+   * The full four-group order is used (every group renders a block now, so the
+   * DOM order and `guideBlockOrder` are 1:1 — empty blocks included).
    */
   const landBlock = (from: GuideGroupId, marker: DropMarker): void => {
     const current = groupsRef.current
@@ -569,8 +573,10 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
     kindLists[id] = guideOrderedKinds(groups, id, members[id])
   }
   kindListsRef.current = kindLists
-  // 块顺序来自持久化（缺省即 GUIDE_GROUP_ORDER）；空组整块不渲染，但顺序里
-  // 保留位次（块落位的下标按完整顺序换算）。
+  // 块顺序来自持久化（缺省即 GUIDE_GROUP_ORDER）。四个组**恒渲染**：没有成员
+  // 的组也保留块与标题（块内出一行空态提示），既是稳定的四块布局，也让空块
+  // 继续当拖动落点（resolveDropMarker 的 closest('[data-dsh-guide-block]') 命中
+  // 它，tiles 为空时下标 0 = 落到组首/组内唯一位置）。
   const blocks: GuideBlock[] = guideBlockOrder(groups).map(id => ({
     id,
     title: t(GROUP_TITLE_KEY[id]),
@@ -579,8 +585,10 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
       .filter((tile): tile is GuideTile => tile !== undefined),
   }))
 
-  const blockClassName = (block: GuideBlock): string => {
+  const blockClassName = (block: GuideBlock, empty: boolean): string => {
     const parts = [css.block]
+    // 空组：块照样渲染，但宽度按自己的内容收窄（CSS 给最小命中宽度，不塌成 0）。
+    if (empty) parts.push(css.blockEmpty)
     if (dragging?.type === 'block') {
       if (dragging.group === block.id) parts.push(css.blockDragging)
       // 落点指示线画在参照块的前/后（拖动中指针命中的块）。
@@ -607,40 +615,46 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
 
   return (
     <div className={css.container} data-dsh-guide-blocks="">
-      {blocks.filter(block => block.tiles.length > 0).map(block => (
-        <section
-          key={block.id}
-          data-dsh-guide-block={block.id}
-          className={blockClassName(block)}
-          aria-label={block.title}
-        >
-          {/* 块标题本身就是拖动把手（块排序），与块内入口的拖动起点互不重叠。 */}
-          <div
-            className={css.blockTitle}
-            data-dsh-guide-block-title={block.id}
-            onPointerDown={(event) => { beginSession({ type: 'block', group: block.id }, event) }}
-          >{block.title}</div>
-          <div className={css.blockGrid}>
-            {block.tiles.map(tile => (
-              <button
-                key={tile.kind}
-                type="button"
-                className={tileClassName(block, tile)}
-                data-dsh-guide-tile={tile.kind}
-                {...(tile.description !== undefined ? { title: tile.description() } : {})}
-                onPointerDown={(event) => { beginSession({ type: 'tile', kind: tile.kind }, event) }}
-                onClick={() => { onTileClick(tile) }}
-              >
-                <span className={css.tileIcon} aria-hidden="true">{tile.icon?.(20)}</span>
-                <span className={css.tileLabel}>{tile.label()}</span>
-                {tile.keys !== undefined && tile.keys.length > 0 && (
-                  <ShortcutKeys keys={tile.keys} className={css.tileKeys} />
-                )}
-              </button>
-            ))}
-          </div>
-        </section>
-      ))}
+      {blocks.map(block => {
+        const empty = block.tiles.length === 0
+        return (
+          <section
+            key={block.id}
+            data-dsh-guide-block={block.id}
+            className={blockClassName(block, empty)}
+            aria-label={block.title}
+          >
+            {/* 块标题本身就是拖动把手（块排序），与块内入口的拖动起点互不重叠。 */}
+            <div
+              className={css.blockTitle}
+              data-dsh-guide-block-title={block.id}
+              onPointerDown={(event) => { beginSession({ type: 'block', group: block.id }, event) }}
+            >{block.title}</div>
+            <div className={css.blockGrid}>
+              {empty ? (
+                // 空态本身也是块的一部分（指针命中的是块，落点仍按块→组解析）。
+                <div className={css.blockEmptyHint} data-dsh-guide-empty={block.id}>{t('guideEmptyGroup')}</div>
+              ) : block.tiles.map(tile => (
+                <button
+                  key={tile.kind}
+                  type="button"
+                  className={tileClassName(block, tile)}
+                  data-dsh-guide-tile={tile.kind}
+                  {...(tile.description !== undefined ? { title: tile.description() } : {})}
+                  onPointerDown={(event) => { beginSession({ type: 'tile', kind: tile.kind }, event) }}
+                  onClick={() => { onTileClick(tile) }}
+                >
+                  <span className={css.tileIcon} aria-hidden="true">{tile.icon?.(20)}</span>
+                  <span className={css.tileLabel}>{tile.label()}</span>
+                  {tile.keys !== undefined && tile.keys.length > 0 && (
+                    <ShortcutKeys keys={tile.keys} className={css.tileKeys} />
+                  )}
+                </button>
+              ))}
+            </div>
+          </section>
+        )
+      })}
     </div>
   )
 }

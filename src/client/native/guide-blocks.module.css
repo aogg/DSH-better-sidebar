@@ -54,6 +54,23 @@
   padding: 12px;
 }
 
+/* 空组块：不抢同行剩余宽度（按内容收窄），但保留一个可被指针命中的最小宽度
+   ——空块同样要能接收拖动落点，绝不能塌成 0 宽。 */
+.blockEmpty {
+  flex: 0 1 auto;
+  min-width: 140px;
+  min-height: 76px;
+}
+
+/* 空态提示：块标题下方一行灰色小字（颜色只走 `--dsw-alias-*` 令牌）。 */
+.blockEmptyHint {
+  padding: 4px 4px 6px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-tertiary);
+  user-select: none;
+}
+
 /* 块标题就是块拖动把手：光标 + 触摸纵向滚动语义，禁掉长按选中文字。 */
 .blockTitle {
   font-size: 11px;
