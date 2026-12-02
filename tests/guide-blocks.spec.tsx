@@ -35,13 +35,31 @@ setupReactAct()
  * settings 通道的假线材（vi.hoisted 供 mock 工厂引用）：`view` 是
  * settingsGet 的回答（用例可预置 pluginSettings.guideGroups），`updates`
  * 收集 settingsUpdate 的 patch，fail* 让对应调用抛错（写失败契约）。
+ *
+ * `merge` 是真实 `settings.update` 的语义（dsh-settings 的 mergeLayers：普通
+ * 对象递归合并、其余值整体替换）——**缺键 ≠ 删键**。假线材以前做成浅合并
+ * （顶层整体替换），正好把「删键删不掉」这个缺陷掩盖掉了；现在按真语义来，
+ * 老版删键的写法和残留数据都能在单测里复现。
  */
-const wire = vi.hoisted(() => ({
-  view: { value: {} as unknown, revision: 7 } as { value?: unknown; revision?: number },
-  updates: [] as Array<Record<string, unknown>>,
-  failGet: false,
-  failUpdate: false,
-}))
+const wire = vi.hoisted(() => {
+  const isPlain = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+  const merge = (under: unknown, over: unknown): unknown => {
+    if (!isPlain(under) || !isPlain(over)) return over
+    const merged: Record<string, unknown> = { ...under }
+    for (const [key, value] of Object.entries(over)) {
+      merged[key] = Object.hasOwn(merged, key) ? merge(merged[key], value) : value
+    }
+    return merged
+  }
+  return {
+    view: { value: {} as unknown, revision: 7 } as { value?: unknown; revision?: number },
+    updates: [] as Array<Record<string, unknown>>,
+    failGet: false,
+    failUpdate: false,
+    merge,
+  }
+})
 
 vi.mock('../src/client/api.ts', () => ({
   api: {
@@ -52,7 +70,7 @@ vi.mock('../src/client/api.ts', () => ({
     settingsUpdate: vi.fn(async (patch: Record<string, unknown>) => {
       if (wire.failUpdate) throw new Error('settings write failed')
       wire.updates.push(patch)
-      wire.view = { value: { ...(wire.view.value as object), ...patch }, revision: 8 }
+      wire.view = { value: wire.merge(wire.view.value, patch), revision: 8 }
       return wire.view
     }),
   },
@@ -768,13 +786,14 @@ describe('guide 分组（块顺序 + 组内入口顺序拖动 + 坏数据回退�
     expect(blockEl('quickstart').className).not.toContain('blockDropBefore')
     // workbench 挪到最前：DOM 顺序即持久化顺序。
     expect(blockIdOrder()).toEqual(['workbench', 'quickstart', 'atlas', 'overflow'])
-    // 块拖动不改归属与组内顺序（三段各自独立）。
+    // 块拖动不改归属与组内顺序（三段各自独立）。三段每次都写全（深合并里缺键
+    // 删不掉旧值）：顺序段四个组都给，没登记的组是空数组。
     const patch = wire.updates.at(-1)!['pluginSettings'] as {
       guideGroups?: { assignments?: Record<string, string>; blockOrder?: string[]; kindOrders?: unknown }
     }
     expect(patch['guideGroups']?.['blockOrder']).toEqual(['workbench', 'quickstart', 'atlas', 'overflow'])
     expect(patch['guideGroups']?.['assignments']).toEqual({})
-    expect(patch['guideGroups']?.['kindOrders']).toBeUndefined()
+    expect(patch['guideGroups']?.['kindOrders']).toEqual({ quickstart: [], workbench: [], atlas: [], overflow: [] })
     // 拾起过的手势吞掉随后的点击：松手不算打开任何入口。
     act(() => { tileEl('git').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
     expect(openTab).not.toHaveBeenCalled()
@@ -803,9 +822,11 @@ describe('guide 分组（块顺序 + 组内入口顺序拖动 + 坏数据回退�
     const patch = wire.updates[0]!['pluginSettings'] as {
       guideGroups?: { assignments?: Record<string, string>; blockOrder?: string[]; kindOrders?: Record<string, string[]> }
     }
-    expect(patch['guideGroups']?.['kindOrders']).toEqual({ quickstart: ['terminal', 'search', 'files'] })
+    // 三段都写全（深合并里缺键删不掉旧值）：没拖过的组给空数组、默认块顺序也写。
+    expect(patch['guideGroups']?.['kindOrders'])
+      .toEqual({ quickstart: ['terminal', 'search', 'files'], workbench: [], atlas: [], overflow: [] })
     expect(patch['guideGroups']?.['assignments']).toEqual({})
-    expect(patch['guideGroups']?.['blockOrder']).toBeUndefined()
+    expect(patch['guideGroups']?.['blockOrder']).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
     // 同组拖回原位是白动：不产生新写入。
     dragTileToTile('files', 'search', 'after')
     await flushMicrotasks()
@@ -828,7 +849,8 @@ describe('guide 分组（块顺序 + 组内入口顺序拖动 + 坏数据回退�
     const patch = wire.updates[0]!['pluginSettings'] as {
       guideGroups?: { kindOrders?: Record<string, string[]> }
     }
-    expect(patch['guideGroups']?.['kindOrders']).toEqual({ quickstart: ['files', 'terminal', 'search'] })
+    expect(patch['guideGroups']?.['kindOrders'])
+      .toEqual({ quickstart: ['files', 'terminal', 'search'], workbench: [], atlas: [], overflow: [] })
   })
 
   it('跨组插入到目标入口之前（不再只追加到组尾）：两组顺序段 + 归属一起更新，刷新后精确还原', async () => {
@@ -920,6 +942,103 @@ describe('guide 分组（块顺序 + 组内入口顺序拖动 + 坏数据回退�
     await flushMicrotasks()
     expect(blockIdOrder()).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
     expect(wire.updates).toHaveLength(0)
+  })
+
+  /**
+   * 「拖回默认组」的端到端回归（e2e 缺陷，2026-12）：`settings.update` 是深合并，
+   * 老版把「拖回默认组」做成删键——服务端那条旧归属删不掉，读回来与新的组内顺序
+   * 打架，同一个入口在两套数据里各有一套归属。假线材现在按真语义深合并（见
+   * 文件头 wire），所以这两条用例能真正复现当时的现场。
+   */
+  describe('guide 分组（拖回默认组后的持久化：残留数据只渲染一次）', () => {
+    /** portal 里某个 kind 的 tile 节点数（跨全部块统计——重复渲染时 > 1）。 */
+    function tileNodes(kind: string): Element[] {
+      return [...document.querySelectorAll(`div[data-dsh-guide-blocks] [data-dsh-guide-tile="${kind}"]`)]
+    }
+
+    /** 服务端文档里的 guideGroups（深合并后的真值）。 */
+    function persistedGroups(): {
+      assignments?: Record<string, string>
+      kindOrders?: Record<string, string[]>
+    } {
+      const value = wire.view.value as { pluginSettings?: { guideGroups?: Record<string, unknown> } } | undefined
+      return (value?.pluginSettings?.guideGroups ?? {}) as {
+        assignments?: Record<string, string>
+        kindOrders?: Record<string, string[]>
+      }
+    }
+
+    it('服务端残留旧 assignment（指万象）+ 新 kindOrders（记工坊）：命令只渲染一次，且在工坊', async () => {
+      wire.view = {
+        value: {
+          pluginSettings: {
+            guideGroups: {
+              assignments: { commands: 'atlas' },
+              kindOrders: {
+                workbench: ['git', 'subagent', 'commands'],
+                atlas: ['sidechat', 'history', 'webview', 'settings'],
+              },
+            },
+          },
+        },
+        revision: 7,
+      }
+      mountGuide()
+      const { service } = fakeService()
+      let dispose: () => void = () => {}
+      act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+      disposers.push(dispose)
+      await flush()
+      // 两段数据打架时顺序段（最后一次拖动的记录）优先：只在工坊出现一次。
+      expect(tileNodes('commands')).toHaveLength(1)
+      expect(tileKindsOf('workbench')).toEqual(['git', 'subagent', 'commands'])
+      expect(tileKindsOf('atlas')).not.toContain('commands')
+    })
+
+    it('拖到万象 → 刷新 → 拖回工坊任务管理下缘 → 刷新：命令只渲染一次且在工坊，服务端不残留旧归属', async () => {
+      // 根元素随「刷新」换新（旧根必须摘掉，否则两个 guide 根各挂一个 portal）。
+      let root = mountGuide().root
+      const { service } = fakeService()
+      let dispose: () => void = () => {}
+      act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+      disposers.push(dispose)
+      await flush()
+      expect(tileKindsOf('workbench')).toEqual(['git', 'subagent', 'commands'])
+
+      // 1) 拖到「万象」的「历史发送」上缘（history 之前）。
+      dragTileToTile('commands', 'history', 'before')
+      await flushMicrotasks()
+      expect(tileKindsOf('atlas')).toContain('commands')
+      expect(tileKindsOf('workbench')).not.toContain('commands')
+      expect(persistedGroups().assignments?.['commands']).toBe('atlas')
+
+      // 2) 刷新等价：卸载重挂，读回同一份服务端文档（深合并之后）。
+      const remount = async (): Promise<void> => {
+        act(() => { dispose(); root.remove() })
+        root = mountGuide().root
+        let next: () => void = () => {}
+        act(() => { next = registerGuideBlocks(makeCtx(), service) })
+        disposers.push(next)
+        dispose = next
+        await flush()
+      }
+      await remount()
+      expect(tileKindsOf('atlas')).toContain('commands')
+
+      // 3) 拖回「工坊」的「任务管理」下缘（subagent 之后）。
+      dragTileToTile('commands', 'subagent', 'after')
+      await flushMicrotasks()
+      expect(tileKindsOf('workbench')).toEqual(['git', 'subagent', 'commands'])
+      expect(tileKindsOf('atlas')).not.toContain('commands')
+      // 关键：拖回默认组写的是显式默认值，深合并把它盖到服务端——没有残留。
+      expect(persistedGroups().assignments?.['commands']).toBe('workbench')
+
+      // 4) 再刷新：同一个入口只渲染一次，且只在工坊。
+      await remount()
+      expect(tileNodes('commands')).toHaveLength(1)
+      expect(tileKindsOf('workbench')).toEqual(['git', 'subagent', 'commands'])
+      expect(tileKindsOf('atlas')).not.toContain('commands')
+    })
   })
 })
 })

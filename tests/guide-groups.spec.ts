@@ -16,10 +16,12 @@ import {
   GUIDE_GROUPS_SETTING_KEY,
   guideAssignKind,
   guideBlockOrder,
+  guideGroupMembers,
   guideGroupOf,
   guideGroupsIsEmpty,
   guideMoveBlock,
   guideOrderedKinds,
+  guidePersistPayload,
   guidePlaceKind,
   normalizeBlockOrder,
   parseGuideGroups,
@@ -217,14 +219,15 @@ describe('guide 分组（入口落位的纯变换）', () => {
     expect(next.kindOrders['quickstart'] ?? []).toEqual(['terminal', 'search'])
   })
 
-  it('落回默认组：删显式 assignment（存储保持最小），顺序仍是落点位置', () => {
+  it('落回默认组：写显式默认归属（绝不删键，settings.update 是深合并），顺序仍是落点位置', () => {
     const inAtlas = stateOf({ assignments: { git: 'atlas' }, kindOrders: { atlas: ['sidechat', 'git', 'history'] } })
     const back = guidePlaceKind(inAtlas, 'git', 'workbench', 2, {
       ...lists(),
       atlas: ['sidechat', 'git', 'history', 'settings', 'webview'],
       workbench: ['subagent', 'commands'],
     })
-    expect(back.assignments).toEqual({})
+    // 关键：条目仍在（值是默认组），不是被删掉——删键在服务端等于「什么都不做」。
+    expect(back.assignments).toEqual({ git: 'workbench' })
     expect(guideGroupOf(back, 'git')).toBe('workbench')
     expect(guideOrderedKinds(back, 'workbench', ['git', 'subagent', 'commands']))
       .toEqual(['subagent', 'commands', 'git'])
@@ -364,13 +367,14 @@ describe('guide 分组（组间迁移 / 默认布局判定）', () => {
     expect(next.kindOrders).toEqual({})
   })
 
-  it('落回默认组删除显式条目（存储保持最小），落组结果与显式留在默认组一致', () => {
+  it('落回默认组写显式默认条目（不再删键），落组结果与留在默认组一致', () => {
     const moved = guideAssignKind(GUIDE_GROUPS_DEFAULT, 'git', 'atlas')
     const back = guideAssignKind(moved, 'git', 'workbench')
-    expect(back.assignments).toEqual({})
+    // 键还在，值是默认组：深合并会用它盖掉服务端那条旧的 atlas。
+    expect(back.assignments).toEqual({ git: 'workbench' })
     expect(guideGroupOf(back, 'git')).toBe('workbench')
     const backExplicit = guideAssignKind(stateOf({ assignments: { files: 'overflow' } }), 'files', 'quickstart')
-    expect(backExplicit.assignments).toEqual({})
+    expect(backExplicit.assignments).toEqual({ files: 'quickstart' })
     expect(guideGroupOf(backExplicit, 'files')).toBe('quickstart')
   })
 
@@ -390,5 +394,181 @@ describe('guide 分组（组间迁移 / 默认布局判定）', () => {
     expect(guideGroupsIsEmpty(guideAssignKind(GUIDE_GROUPS_DEFAULT, 'git', 'atlas'))).toBe(false)
     expect(guideGroupsIsEmpty(stateOf({ blockOrder: ['atlas', 'quickstart', 'workbench', 'overflow'] }))).toBe(false)
     expect(guideGroupsIsEmpty(stateOf({ kindOrders: { atlas: ['settings'] } }))).toBe(false)
+  })
+})
+
+/**
+ * 「拖回默认组」的持久化契约（e2e 缺陷回归，2026-12）。
+ *
+ * 现场：`settings.update` 是**深合并**（dsh-settings 的 mergeLayers：普通对象
+ * 递归合并、其余值整体替换），所以「删掉 assignments 里的键」在服务端等于
+ * 什么都不做——服务端那条旧的 `assignments.commands = 'atlas'` 留着，读回来
+ * 与新的 kindOrders（commands 在工坊）打架，同一入口于是有两套归属。
+ *
+ * 这一组用例把整条链路钉住：变换 → 落盘负载 → 深合并进服务端文档 → 读回 →
+ * 渲染成员表，两段数据永远只让同一个 kind 落一次。
+ */
+describe('guide 分组（拖回默认组：不再依赖删键 + 残留数据只渲染一次）', () => {
+  /** 起始页会渲染的全部 kind（合成终端 + 已知 tile + 一个外部插件 kind）。 */
+  const RENDERED_KINDS = [
+    'terminal', 'files', 'search', 'git', 'subagent', 'commands',
+    'sidechat', 'history', 'webview', 'settings', 'dsh-context',
+  ] as const
+
+  /** 一份渲染快照（与 guide-blocks 的 kindLists 同口径）。 */
+  function listsOf(state: GuideGroupsState): Record<GuideGroupId, readonly string[]> {
+    const members = guideGroupMembers(state, RENDERED_KINDS)
+    const lists = {} as Record<GuideGroupId, readonly string[]>
+    for (const group of GUIDE_GROUP_ORDER) lists[group] = guideOrderedKinds(state, group, members[group])
+    return lists
+  }
+
+  /** 一个 kind 在全部组里出现的次数（去重后应当恒为 0 或 1）。 */
+  function occurrences(state: GuideGroupsState, kind: string): number {
+    const lists = listsOf(state)
+    return GUIDE_GROUP_ORDER.reduce((sum, group) => sum + (lists[group].includes(kind) ? 1 : 0), 0)
+  }
+
+  /** 一个 kind 当前渲染进哪个组（前提：恰好出现一次）。 */
+  function groupRenderedIn(state: GuideGroupsState, kind: string): GuideGroupId {
+    const lists = listsOf(state)
+    const groups = GUIDE_GROUP_ORDER.filter(group => lists[group].includes(kind))
+    expect(groups).toHaveLength(1)
+    return groups[0]!
+  }
+
+  /** dsh-settings `mergeLayers` 的等价实现：普通对象递归合并，其余值整体替换。 */
+  function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+  }
+  function mergeDeep(under: unknown, over: unknown): unknown {
+    if (!isPlainRecord(under) || !isPlainRecord(over)) return over
+    const merged: Record<string, unknown> = { ...under }
+    for (const [key, value] of Object.entries(over)) {
+      merged[key] = Object.hasOwn(merged, key) ? mergeDeep(merged[key], value) : value
+    }
+    return merged
+  }
+  /** 一次落盘：把负载深合并进服务端的 `pluginSettings.guideGroups` 文档。 */
+  function writeThrough(server: Record<string, unknown>, state: GuideGroupsState): Record<string, unknown> {
+    return mergeDeep(server, guidePersistPayload(state)) as Record<string, unknown>
+  }
+  /** 一次读回（服务端文档 → 渲染用的解析后状态）。 */
+  function readBack(server: Record<string, unknown>): GuideGroupsState {
+    return parseGuideGroups(server)
+  }
+
+  it('拖到万象 → 拖回工坊：序列化 / 深合并 / 反序列化之后「命令」只在工坊出现一次', () => {
+    // 1. 默认布局：命令在工坊（默认组）。
+    let server: Record<string, unknown> = {}
+    let state = readBack(server)
+    expect(groupRenderedIn(state, 'commands')).toBe('workbench')
+
+    // 2. 拖到「万象」的历史发送上缘（下标 1 = history 之前）。
+    const atlasIndex = listsOf(state).atlas.indexOf('history')
+    state = guidePlaceKind(state, 'commands', 'atlas', atlasIndex, listsOf(state))
+    server = writeThrough(server, state)
+    // 非默认组：显式写 atlas。
+    expect((server['assignments'] as Record<string, string>)['commands']).toBe('atlas')
+    state = readBack(server)
+    expect(groupRenderedIn(state, 'commands')).toBe('atlas')
+
+    // 3. 再拖回「工坊」的任务管理下缘（下标 2 = subagent 之后）。
+    const workbenchIndex = listsOf(state).workbench.indexOf('subagent') + 1
+    state = guidePlaceKind(state, 'commands', 'workbench', workbenchIndex, listsOf(state))
+    server = writeThrough(server, state)
+    // 关键断言：拖回默认组写的是**显式默认值**，旧值被深合并盖掉——服务端不再
+    // 残留 'atlas'（老版在这里删键，删键在服务端等于不动，残留就是这么来的）。
+    expect((server['assignments'] as Record<string, string>)['commands']).toBe('workbench')
+
+    // 4. 刷新等价：读回来只渲染一次，且在工坊。
+    state = readBack(server)
+    expect(occurrences(state, 'commands')).toBe(1)
+    expect(groupRenderedIn(state, 'commands')).toBe('workbench')
+    expect(listsOf(state).workbench).toEqual(['git', 'subagent', 'commands'])
+  })
+
+  it('老版残留（assignment 指万象 + kindOrders 记工坊）读回来只渲染一次，按 kindOrders 落组', () => {
+    // 老版两次落盘深合并后的服务端现场：归属段留着旧的 atlas，顺序段是新的。
+    const legacyServer: Record<string, unknown> = {
+      assignments: { commands: 'atlas' },
+      blockOrder: ['quickstart', 'workbench', 'atlas', 'overflow'],
+      kindOrders: {
+        workbench: ['git', 'subagent', 'commands'],
+        atlas: ['sidechat', 'history', 'webview', 'settings'],
+      },
+    }
+    const state = readBack(legacyServer)
+    // 两段数据打架：顺序段（最后一次拖动的忠实记录）优先。
+    expect(guideGroupOf(state, 'commands')).toBe('workbench')
+    expect(occurrences(state, 'commands')).toBe(1)
+    expect(groupRenderedIn(state, 'commands')).toBe('workbench')
+
+    // 下一次任意落盘即自愈：显式归属被纠正，服务端的残留被盖掉。
+    const healed = writeThrough(legacyServer, state)
+    expect((healed['assignments'] as Record<string, string>)['commands']).toBe('workbench')
+    expect(occurrences(readBack(healed), 'commands')).toBe(1)
+    expect(groupRenderedIn(readBack(healed), 'commands')).toBe('workbench')
+  })
+
+  it('同一个 kind 被两个组的顺序段同时登记：仍只渲染一次（归属段指两者之一时按归属段，否则按组序）', () => {
+    // 更老的残留：两组顺序段都留着 commands，归属段指 atlas（∈ 两个 claim）。
+    const bothClaimed = stateOf({
+      assignments: { commands: 'atlas' },
+      kindOrders: { workbench: ['git', 'commands'], atlas: ['sidechat', 'commands'] },
+    })
+    expect(guideGroupOf(bothClaimed, 'commands')).toBe('atlas')
+    expect(occurrences(bothClaimed, 'commands')).toBe(1)
+
+    // 归属段不可用（值非法/缺失）：取组序里第一个 claim（确定、可复现）。
+    const noAssignment = stateOf({ kindOrders: { atlas: ['sidechat', 'commands'], workbench: ['git', 'commands'] } })
+    expect(guideGroupOf(noAssignment, 'commands')).toBe('workbench')
+    expect(occurrences(noAssignment, 'commands')).toBe(1)
+  })
+
+  it('guideGroupMembers：每个 kind 只进一个组，清单里重复的 kind 只认第一次', () => {
+    const state = stateOf({ assignments: { commands: 'atlas' } })
+    const members = guideGroupMembers(state, ['terminal', 'terminal', 'commands', 'commands', ''])
+    expect(members.quickstart).toEqual(['terminal'])
+    expect(members.atlas).toEqual(['commands'])
+    expect(members.workbench).toEqual([])
+    // 渲染层拿它当唯一成员事实：全部组拼起来与去重后的输入一一对应。
+    expect(GUIDE_GROUP_ORDER.flatMap(group => members[group])).toEqual(['terminal', 'commands'])
+  })
+
+  it('落盘负载把三段都写全：空数组也写、残留顺序段按成员收紧（没有一处依赖缺键）', () => {
+    // 残留 A：两组顺序段都挂着 commands（归属段指 atlas，故裁决为 atlas）——
+    // 工坊那段必须被收紧，不能把「commands 也在工坊」再写回去。
+    const bothClaimed = stateOf({
+      assignments: { commands: 'atlas' },
+      kindOrders: { workbench: ['git', 'subagent', 'commands'], atlas: ['sidechat', 'commands'] },
+    })
+    const payload = guidePersistPayload(bothClaimed)
+    expect(payload.assignments).toEqual({ commands: 'atlas' })
+    // 块顺序：默认顺序也写（缺键删不掉旧值）。
+    expect(payload.blockOrder).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
+    // 顺序段：四个组都在（没登记的写空数组），各段只留真正的成员。
+    expect(Object.keys(payload.kindOrders).sort()).toEqual(['atlas', 'overflow', 'quickstart', 'workbench'])
+    expect(payload.kindOrders['workbench']).toEqual(['git', 'subagent'])
+    expect(payload.kindOrders['atlas']).toEqual(['sidechat', 'commands'])
+    expect(payload.kindOrders['quickstart']).toEqual([])
+    expect(payload.kindOrders['overflow']).toEqual([])
+
+    // 残留 B：老版删键留下的归属（atlas）+ 新顺序段（工坊）——写回的是裁决后的
+    // 工坊显式值，atlas 的顺序段里没有 commands，于是写空数组清场。
+    const legacy = stateOf({
+      assignments: { commands: 'atlas' },
+      kindOrders: { workbench: ['git', 'subagent', 'commands'] },
+    })
+    const healed = guidePersistPayload(legacy)
+    expect(healed.assignments).toEqual({ commands: 'workbench' })
+    expect(healed.kindOrders['workbench']).toEqual(['git', 'subagent', 'commands'])
+    expect(healed.kindOrders['atlas']).toEqual([])
+
+    // 净负载（默认布局、没有任何数据）也要把三段写全。
+    const stock = guidePersistPayload(GUIDE_GROUPS_DEFAULT)
+    expect(stock.assignments).toEqual({})
+    expect(stock.blockOrder).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
+    expect(stock.kindOrders).toEqual({ quickstart: [], workbench: [], atlas: [], overflow: [] })
   })
 })

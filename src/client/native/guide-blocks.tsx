@@ -85,9 +85,10 @@ import {
   GUIDE_GROUPS_DEFAULT,
   GUIDE_GROUPS_SETTING_KEY,
   guideBlockOrder,
-  guideGroupOf,
+  guideGroupMembers,
   guideMoveBlock,
   guideOrderedKinds,
+  guidePersistPayload,
   guidePlaceKind,
   parseGuideGroups,
   type GuideGroupId,
@@ -263,21 +264,19 @@ function persistedGuideGroups(view: SettingsView | undefined): GuideGroupsState 
  * optimistic draft (the next landing re-reads fresh). Never awaited by the
  * caller: a drag lands instantly in the DOM, persistence chases it.
  *
- * The payload carries all three segments (assignments / blockOrder /
- * kindOrders) with the default ones pruned so a stock layout writes the same
- * minimal `{ assignments: {} }` shape the old version wrote. `guideGroups` is
- * replaced wholesale, so the local state is the whole truth.
+ * The payload comes from `guidePersistPayload` and states the WHOLE explicit
+ * truth (see guide-groups.ts): `settings.update` deep-merges, so a missing key
+ * never deletes anything on the server. Every landing therefore writes the
+ * explicit assignment of each kind the group data knows (a drag back to the
+ * default group writes that default explicitly instead of dropping the key),
+ * the full four-group block order, and all four `kindOrders` groups (empty
+ * arrays included) with each list filtered to its real members — a leftover
+ * array from an older write is overwritten instead of being kept alive by the
+ * merge.
  */
 let persistQueue: Promise<void> = Promise.resolve()
 function persistGuideGroups(next: GuideGroupsState): void {
-  const payload: Record<string, unknown> = { assignments: { ...next.assignments } }
-  const blockOrder = guideBlockOrder(next)
-  if (blockOrder !== GUIDE_GROUP_ORDER) payload['blockOrder'] = [...blockOrder]
-  const kindOrders: Record<string, readonly string[]> = {}
-  for (const [group, list] of Object.entries(next.kindOrders)) {
-    if (list.length > 0) kindOrders[group] = [...list]
-  }
-  if (Object.keys(kindOrders).length > 0) payload['kindOrders'] = kindOrders
+  const payload = guidePersistPayload(next)
   persistQueue = persistQueue.then(async () => {
     const view = await api.settingsGet()
     const pluginSettings: Record<string, unknown> = {
@@ -557,20 +556,17 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
     tile.open()
   }
 
-  // 分组成员：合成终端 tile 先按它的落组进组（组内默认首位），其余注册表
-  // tile 按 kind 的归属进组。
+  // 分组成员：合成终端 tile 与注册表 tile 一起交给 guideGroupMembers——它保证
+  // 同一个 kind 只进一个组（且只出现一次），所以即便持久化里残留了互相打架的
+  // 归属/顺序数据，同一个入口也绝不会在两个块里各渲染一次。
   const registryTiles = collectGuideTiles(ctx, service)
   const synthesized = terminalTile(ctx, service)
-  const members: Record<GuideGroupId, GuideTile[]> = { quickstart: [], workbench: [], atlas: [], overflow: [] }
   const tileByKind = new Map<string, GuideTile>([[TERMINAL_KIND, synthesized]])
-  members[guideGroupOf(groups, TERMINAL_KIND)].push(synthesized)
-  for (const tile of registryTiles) {
-    members[guideGroupOf(groups, tile.kind)].push(tile)
-    tileByKind.set(tile.kind, tile)
-  }
+  for (const tile of registryTiles) tileByKind.set(tile.kind, tile)
+  const members = guideGroupMembers(groups, [TERMINAL_KIND, ...registryTiles.map(tile => tile.kind)])
   const kindLists = {} as Record<GuideGroupId, string[]>
   for (const id of GUIDE_GROUP_ORDER) {
-    kindLists[id] = guideOrderedKinds(groups, id, members[id].map(tile => tile.kind))
+    kindLists[id] = guideOrderedKinds(groups, id, members[id])
   }
   kindListsRef.current = kindLists
   // 块顺序来自持久化（缺省即 GUIDE_GROUP_ORDER）；空组整块不渲染，但顺序里
