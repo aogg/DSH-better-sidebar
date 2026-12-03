@@ -187,13 +187,24 @@ export function serviceReadyRegister(
  */
 export function withTolerantEvents(ctx: Context): Context {
   const tolerant = Object.create(ctx) as Context
-  tolerant.on = ((name: string, listener: (...args: unknown[]) => void, options?: unknown) => {
-    try {
-      return (ctx.on as (n: string, l: (...args: unknown[]) => void, o?: unknown) => () => void)(name, listener, options)
-    } catch (error) {
-      warn(ctx, `listener for ${String(name)} skipped (context not ready)`, error)
-      return () => {}
-    }
-  }) as Context['on']
+  // 不能写成 `tolerant.on = …`：Cordis 的 `ctx.on` 是访问器，赋值会被转发到共享的
+  // events 服务实例（`Reflect.set(service, 'on', …)`），把整个进程的 `events.on`
+  // 换成一个「再去调 ctx.on」的包装器；包装器自递归后被 catch 吞掉并返回空
+  // disposer —— 此后任何 `ctx.on(...)` 都不再真正注册。会话实时流
+  // `session/follow` 正是在启动后注册，会因此只剩 snapshot、没有 event /
+  // assistant-stream 帧（表现为思考过程/回复不流式，切会话才看到成品）。
+  // 用 defineProperty 在 tolerant 自身上定义数据属性，不触发访问器。
+  Object.defineProperty(tolerant, 'on', {
+    configurable: true,
+    writable: true,
+    value: ((name: string, listener: (...args: unknown[]) => void, options?: unknown) => {
+      try {
+        return (ctx.on as (n: string, l: (...args: unknown[]) => void, o?: unknown) => () => void)(name, listener, options)
+      } catch (error) {
+        warn(ctx, `listener for ${String(name)} skipped (context not ready)`, error)
+        return () => {}
+      }
+    }) as Context['on'],
+  })
   return tolerant
 }
