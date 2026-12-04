@@ -5,8 +5,11 @@
  * The section is DECLARATIVE — it renders the enable/disable inventory from
  * the sidebar service's registries instead of hardcoding rows:
  *  - 常规: new conversations open the panel by default (a toggle row), the
- *    default panel width as a percent of the window (number input row), and
- *    the open-path interception toggle — the DSH settings-row recipe
+ *    Tasks-page auto-activation when a subagent appears (the SAME
+ *    `autoOpenSubagent` pref the Subagents card's gear popup edits — one data
+ *    source, so the two switches mirror each other immediately), the default
+ *    panel width as a percent of the window (number input row), and the
+ *    open-path interception toggle — the DSH settings-row recipe
  *    (title/desc left + control right, hairline separators).
  *  - 侧边栏内容: one SMALL CARD per REGISTERED tab type (built-ins and
  *    external plugins alike), laid out in a responsive grid that wraps
@@ -1315,6 +1318,21 @@ export function SideCardSection({ store, service }: SideCardSectionProps) {
               onChange={next => { applyPref({ rightbarOpenOnNewSession: next }) }}
             />
           </span>
+        </div>
+        {/* 任务管理自动打开：本行与任务管理卡片齿轮弹窗里的同名开关共用
+            `prefs.autoOpenSubagent`（use-host-feeds 的消费点），同一 store 即
+            同一份数据——两处任改一处，另一处立刻同步。标题/说明复用弹窗的
+            settingsSubagentTitle/Desc（不新增 locale key）。 */}
+        <div className={css.row} data-dsh-auto-open-subagent="">
+          <span className={css.rowText}>
+            <span className={css.title}>{t('settingsSubagentTitle')}</span>
+            <span className={css.desc}>{t('settingsSubagentDesc')}</span>
+          </span>
+          <Switch
+            label={t('settingsSubagentTitle')}
+            checked={prefs.autoOpenSubagent}
+            onChange={(next) => { applyPref({ autoOpenSubagent: next }) }}
+          />
         </div>
         <div className={css.row}>
           <span className={css.rowText}>

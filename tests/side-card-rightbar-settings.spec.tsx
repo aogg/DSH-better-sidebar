@@ -1,8 +1,10 @@
 /**
- * Side card 设置区的新会话/宽度两行（SideCardSection.tsx 的 DragNumberInput 与
- * RadioPair）：百分比显示、水平拖动 3px 记 1%、键盘输入 + blur/Enter 提交、
- * 提交前 clamp 到 15–70、radio 两条路径的写入。api 模块整体 mock（dock-fallback
- * spec 的手法），settingsUpdate 记录补丁。
+ * Side card 设置区的「常规」组行（SideCardSection.tsx）：新会话/宽度两行
+ * （DragNumberInput 与 RadioPair）的百分比显示、水平拖动 3px 记 1%、键盘输入
+ * + blur/Enter 提交、提交前 clamp 到 15–70、radio 两条路径的写入；以及
+ * 任务管理自动打开开关（autoOpenSubagent，与任务管理卡片齿轮弹窗同一偏好键）
+ * 的默认开与点击写入/写回。api 模块整体 mock（dock-fallback spec 的手法），
+ * settingsUpdate 记录补丁。
  */
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -69,6 +71,13 @@ async function settle(): Promise<void> {
 function radio(value: 'on' | 'off'): HTMLInputElement {
   const node = document.querySelector<HTMLInputElement>(`[data-dsh-radio-pair="dsh-rightbar-open-on-new-session"] input[value="${value}"]`)
   if (node === null) throw new Error(`radio ${value} not rendered`)
+  return node
+}
+
+/** 「常规」组里任务管理自动打开开关（data-dsh-auto-open-subagent 行内的真实 checkbox）。 */
+function autoOpenSubagentSwitch(): HTMLInputElement {
+  const node = document.querySelector<HTMLInputElement>('[data-dsh-auto-open-subagent] input[type="checkbox"]')
+  if (node === null) throw new Error('autoOpenSubagent switch not rendered')
   return node
 }
 
@@ -178,6 +187,45 @@ describe('SideCardSection 新增的两行（宽度占比 + 新会话自动打开
       expect(document.querySelector('[role="alert"]')).not.toBeNull()
       // 失败回滚：on 又回到选中。
       expect(radio('on').checked).toBe(true)
+    } finally {
+      unmount()
+    }
+  })
+})
+
+describe('SideCardSection 全局设置「常规」组：任务管理自动打开开关（autoOpenSubagent）', () => {
+  it('渲染该行（标题/说明复用任务管理弹窗文案），开关默认开', async () => {
+    const { unmount } = mount()
+    try {
+      await settle()
+      const row = document.querySelector('[data-dsh-auto-open-subagent]')
+      expect(row, 'autoOpenSubagent row must render in 常规').not.toBeNull()
+      // 标题与说明复用 settingsSubagentTitle / settingsSubagentDesc（不新增 key）。
+      expect(row!.textContent).toContain('Auto-activate the Tasks page when a subagent appears')
+      expect(row!.textContent).toContain('create the Tasks page in the side card')
+      expect(autoOpenSubagentSwitch().checked).toBe(true)
+    } finally {
+      unmount()
+    }
+  })
+
+  it('点击写入 autoOpenSubagent: false（与卡片齿轮弹窗同一偏好键），再点写回 true', async () => {
+    const { unmount } = mount()
+    try {
+      await settle()
+      act(() => { autoOpenSubagentSwitch().click() })
+      await act(async () => { await vi.waitFor(() => {
+        expect(vi.mocked(api.settingsUpdate)).toHaveBeenCalledWith({ autoOpenSubagent: false }, 7)
+      }) })
+      await settle()
+      expect(autoOpenSubagentSwitch().checked).toBe(false)
+      // 第二次点击：revision 已随第一次写入推进到 8，值写回 true。
+      act(() => { autoOpenSubagentSwitch().click() })
+      await act(async () => { await vi.waitFor(() => {
+        expect(vi.mocked(api.settingsUpdate)).toHaveBeenLastCalledWith({ autoOpenSubagent: true }, 8)
+      }) })
+      await settle()
+      expect(autoOpenSubagentSwitch().checked).toBe(true)
     } finally {
       unmount()
     }

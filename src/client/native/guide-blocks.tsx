@@ -28,7 +28,10 @@
  * - `overflow`「更多」: every kind outside {@link GUIDE_GROUP_DEFAULTS} —
  *   external plugins' kinds (e.g. `dsh-context`) and any builtin the defaults
  *   do not name. Known kinds click through `openStartLink` (the hero row's
- *   exact open paths); unknown/external kinds click `service.openTab({ type })`.
+ *   exact open paths) — EXCEPT `settings`, which is deliberately not mapped
+ *   there: this guide's「设置」door means the plugin's OWN settings page, so it
+ *   takes the same service branch as unknown/external kinds
+ *   (`service.openTab({ type: 'settings' })`).
  *   EVERY group always renders its block, title included — an empty one shows
  *   a muted「暂无入口」line instead of disappearing, so the four-block layout
  *   stays stable and the empty block remains a usable drag target (its
@@ -115,6 +118,14 @@ const TERMINAL_KIND = 'terminal'
  * the NATIVE kind strings (what native/index.ts registers and what the host
  * guide would list); values are openStartLink's own link kinds — `git` is the
  * changes page and `subagent` the tasks page there.
+ *
+ * `settings` is deliberately ABSENT: openStartLink's own 'settings' case
+ * probes the HOST settings shell (settings-entry.ts), which is NOT what this
+ * guide's「设置」tile means — that tile opens the plugin's OWN settings page
+ * (the `settings` descriptor / SettingsPage → SideCardSection). Leaving the
+ * kind unmapped routes it through the service branch in {@link collectGuideTiles}
+ * (`service.openTab({ type: 'settings' })`), so the tile lands on the very page
+ * the + menu and the hero pill (when its store is present) show.
  */
 const START_LINK_KIND_OF: Readonly<Record<string, Parameters<typeof openStartLink>[0]>> = {
   [FILES_KIND]: 'files',
@@ -125,7 +136,6 @@ const START_LINK_KIND_OF: Readonly<Record<string, Parameters<typeof openStartLin
   history: 'history',
   webview: 'webview',
   commands: 'commands',
-  settings: 'settings',
 }
 
 /** One tile's display + action (`kind` anchors `data-dsh-guide-tile`). */
@@ -190,8 +200,10 @@ function collectGuideTiles(ctx: Context, service: BetterSidebarService): GuideTi
       ...(description !== undefined ? { description } : {}),
       ...(icon !== undefined ? { icon } : {}),
       open: startKind === undefined
-        // External/unknown kind: straight through the service (the same face
-        // an external plugin's own UI uses); a disabled type is refused
+        // No hero-row mapping: external/unknown kinds AND `settings` (whose
+        // hero-pill face probes the host settings shell instead of opening the
+        // plugin's own page) go straight through the service — the same face
+        // an external plugin's own UI uses; a disabled type is refused
         // inside, a missing active session returns silently.
         ? () => { service.openTab({ type: kind }) }
         : () => { openStartLink(startKind, ctx, service) },

@@ -12,7 +12,8 @@
  * portal 挂在 guide 根末尾、quickstart/workbench/atlas/overflow 四组的 tile
  * kind 集合（含合成 terminal tile 与 guide 可见过滤、未知 kind 兜底更多、
  * 空组折叠）、tile 点击路由（已知 kind 走 openStartLink 的 service.openTab
- * 参数、外部 kind 直通、设置不走 openTab）、持久化归属数据的读取与坏值
+ * 参数、外部 kind 直通、设置 tile 打开插件自己的设置页且不碰宿主设置壳
+ * 探测链）、持久化归属数据的读取与坏值
  * 兜底、组间 pointer 拖动落组（鼠标阈值拾起 + 触摸长按拾起、落组高亮、
  * 持久化写入、中断无损、拾起手势吞掉随后的点击）、写失败只记 error 界面
  * 按本地草稿继续、disposer / 宿主替换根 / 根移除的收敛与无残留。
@@ -78,6 +79,12 @@ vi.mock('../src/client/api.ts', () => ({
 
 // The mocked settings wire above is the ONLY settings face these cases use
 // (settingsGet / settingsUpdate 的假线材由 vi.hoisted 的 wire 驱动)。
+
+// 「设置」tile 必须打开插件自己的设置页（service.openTab），**不得**再走宿主
+// 设置壳探测链（settings-entry.ts 的 openSettingsEntry）——这里用取反断言钉住。
+vi.mock('../src/client/sidebar/settings-entry.ts', () => ({ openSettingsEntry: vi.fn() }))
+
+import { openSettingsEntry } from '../src/client/sidebar/settings-entry.ts'
 
 beforeAll(() => {
   Object.defineProperty(navigator, 'language', { value: 'en-US', configurable: true })
@@ -293,7 +300,7 @@ describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
     expect(document.querySelector('div[data-dsh-guide-blocks] [data-dsh-guide-tile="files"]')?.getAttribute('title')).toBe('Browse the tree')
   })
 
-  it('tile 点击路由：已知 kind 走 openStartLink 的 service.openTab 参数，外部 kind 直通，设置不走 openTab', async () => {
+  it('tile 点击路由：已知 kind 走 openStartLink 的 service.openTab 参数，外部 kind 直通，「设置」打开插件自己的设置页', async () => {
     mountGuide()
     const { service, openTab } = fakeService()
     let dispose: () => void = () => {}
@@ -321,9 +328,13 @@ describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
     clickTile('dsh-context')
     expect(openTab).toHaveBeenLastCalledWith({ type: 'dsh-context' })
     expect(openTab).toHaveBeenCalledTimes(9)
-    // 「设置」tile 走宿主设置壳探测链（settings-entry 专测），不碰 service.openTab。
-    expect(() => { clickTile('settings') }).not.toThrow()
-    expect(openTab).toHaveBeenCalledTimes(9)
+    // 「设置」tile 打开插件自己的设置页（settings 描述符 → SettingsPage /
+    // SideCardSection），不再走宿主设置壳探测链（settings-entry 的
+    // openSettingsEntry 一次都不该被调，宿主壳不是这个入口的含义）。
+    clickTile('settings')
+    expect(openTab).toHaveBeenLastCalledWith({ type: 'settings' })
+    expect(openTab).toHaveBeenCalledTimes(10)
+    expect(openSettingsEntry).not.toHaveBeenCalled()
   })
 
   it('合成终端 tile：无在屏会话点击 no-op（不抛错），有在屏会话走宿主 sidebarRight.openTab("terminal")', async () => {

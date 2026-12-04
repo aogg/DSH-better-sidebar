@@ -562,10 +562,12 @@ export function builtinTabs(ctx: Context): readonly TabDescriptor[] {
     {
       id: 'settings',
       // The sidebar's OWN settings page (the 侧边栏开始页's「设置」door): the
-      // guide capsule lands through the descriptor's native guide registration,
-      // and picking it opens this page in the pane — one real page, not a
-      // popup. The hero start page's「设置」pill keeps its own in-hero panel;
-      // both mount the same SideCardSection on the same store.
+      // guide's「设置」tile opens this page through
+      // `service.openTab({ type: 'settings' })` (guide-blocks.tsx keeps this
+      // kind OUT of its hero-link map for exactly that reason — the host
+      // settings shell is not what that door means), and the hero start page's
+      //「设置」pill keeps its own in-hero panel; both mount the same
+      // SideCardSection on the same store.
       title: () => t('startSettings'),
       description: () => t('guideDescSettings'),
       icon: settingsTabIcon,

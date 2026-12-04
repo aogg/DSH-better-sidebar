@@ -103,14 +103,18 @@ describe('SideCardSection declarative inventory', () => {
     // and both tabs + the image viewer cards are pressed (3 aria-pressed
     // cards). The mobile switches are NOT cards — they are rows in the 手机
     // group, and their own defaults (both on) show up as checked checkboxes.
-    // The nested auto-open toggle is NOT an inline card (it lives in the popup).
+    // The global autoOpenSubagent row is a 常规 row too (on by default), while
+    // the background-job twin stays popup-only.
     expect(pressedCount(html, 'true')).toBe(3)
     expect(pressedCount(html, 'false')).toBe(0)
-    // The custom switches are real checkboxes: the two mobile adaptations are
-    // on by default, agentOpenTools is not (the new-session radio pair is
-    // excluded by the checkbox-anchored count).
-    expect(checkedCheckboxCount(html)).toBe(2)
-    expect(html).not.toContain('Auto-open Subagents')
+    // The custom switches are real checkboxes: the two mobile adaptations and
+    // the 常规 autoOpenSubagent row are on by default, agentOpenTools is not
+    // (the new-session radio pair is excluded by the checkbox-anchored count).
+    expect(checkedCheckboxCount(html)).toBe(3)
+    // The global row reuses the popup's title; the popup-only background-job
+    // switch (a DIFFERENT pref) never renders inline.
+    expect(html).toContain('Auto-activate the Tasks page when a subagent appears')
+    expect(html).not.toContain('Auto-activate the Tasks page on a new background job')
   })
 
   it('renders the section intro and group headings with inventory counts', () => {
@@ -130,12 +134,14 @@ describe('SideCardSection declarative inventory', () => {
     expect(html).toContain('>Mobile</div>')
     expect(html).toContain('auto-open on narrow screens')
     expect(html).toContain('Default the Tasks page to the tree')
-    // Both are ON by default; disarming one shows up as an unchecked box.
-    expect(checkedCheckboxCount(html)).toBe(2)
+    // Both mobile rows are ON by default; the 常规 autoOpenSubagent row is the
+    // third checked box (on by default), agentOpenTools is not.
+    expect(checkedCheckboxCount(html)).toBe(3)
     store.setPrefs({ ...store.getPrefs(), mobileNoAutoOpen: false, mobileDefaultTree: false })
     const off = renderSection(store, service)
     expect(off).toContain('>Mobile</div>')
-    expect(checkedCheckboxCount(off)).toBe(0)
+    // Only the 常规 autoOpenSubagent row stays checked.
+    expect(checkedCheckboxCount(off)).toBe(1)
   })
 
   it('renders one small card per registered viewer: icon + title + exts', () => {
@@ -180,8 +186,9 @@ describe('SideCardSection declarative inventory', () => {
     expect(pressedCount(html, 'false')).toBe(2)
     // The explorer card stays pressed.
     expect(pressedCount(html, 'true')).toBe(1)
-    // The two mobile adaptations are on by default (radios excluded).
-    expect(checkedCheckboxCount(html)).toBe(2)
+    // The two mobile adaptations and the 常规 autoOpenSubagent row are on by
+    // default (radios excluded).
+    expect(checkedCheckboxCount(html)).toBe(3)
   })
 
   it('hides the gear of a disabled feature (its related settings are dormant)', () => {
@@ -202,12 +209,13 @@ describe('SideCardSection declarative inventory', () => {
     expect(html).toContain('aria-label="Custom CSS"')
     expect(html).toContain('data-dsh-bottom-panel')
     expect(html).not.toContain('title-bar')
-    // Three general-row switches remain (agentOpenTools off by default, plus
-    // the two mobile adaptations on) — the removed scheme row was a dropdown.
-    expect(html.match(/type="checkbox"/g)?.length).toBe(3)
-    // The two mobile adaptations are on by default (agentOpenTools is not);
-    // the radio pair on the new-session row is not a checkbox.
-    expect(checkedCheckboxCount(html)).toBe(2)
+    // Four general-row switches remain (agentOpenTools off by default, the two
+    // mobile adaptations on, and the 常规 autoOpenSubagent row on) — the
+    // removed scheme row was a dropdown.
+    expect(html.match(/type="checkbox"/g)?.length).toBe(4)
+    // Three are checked by default (both mobile rows + autoOpenSubagent);
+    // agentOpenTools is not and the radio pair is not a checkbox.
+    expect(checkedCheckboxCount(html)).toBe(3)
     // The escape hatch is always reachable: no gear, no scheme gate — the
     // only gear left on the page is the Subagents card's own.
     expect(html).not.toContain('Custom CSS Feature settings')
