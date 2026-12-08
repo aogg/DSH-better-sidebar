@@ -1293,13 +1293,38 @@ export function FileTree(props: {
   const validName = (name: string): boolean =>
     name !== '' && name !== '.' && name !== '..' && !name.includes('/') && !name.includes('\\')
 
-  /** Commit the inline rename: trim, no-op guard, then fs.rename + settle. */
+  /** Commit the inline rename: trim, no-op guard, then fs.rename + settle.
+   *
+   * OPTIMISTIC: the parent level's row flips to the new name BEFORE the
+   * request leaves (the old rows would sit there for the whole round trip,
+   * reading as "nothing happened" on a slow wire). The subtree caches and
+   * the expansion set are untouched until the server confirms — `pruneTree`
+   * still owns that settle (its collapse of stale expanded dirs must not
+   * happen on a rename that then fails, and the onPathRenamed tab
+   * retargeting stays server-confirmed for the same reason). A failure
+   * restores the snapshot rows and re-lists the parent, so the tree and the
+   * wire agree again; the server's own name rule stays the referee (the
+   * local `validName` is only the cheap first pass). */
   const commitRename = (path: string, raw: string): void => {
     setRenaming(null)
     const name = raw.trim()
     if (cwd === undefined || name === baseName(path) || !validName(name)) {
       if (name !== baseName(path) && !validName(name)) setActionError(t('renameInvalid'))
       return
+    }
+    // Snapshot the parent's rows for the rollback, then flip the one row in
+    // place (same level object shape; sortEntries re-orders on the next
+    // render). A level with no rows yet (still loading) has nothing to flip —
+    // the request just runs as before.
+    const parent = parentOf(path)
+    const level = dataRef.current[parent]
+    if (level?.entries !== undefined) {
+      storeLevel(parent, {
+        ...level,
+        entries: level.entries.map((entry) => (entry.path === path
+          ? { ...entry, name, path: joinChild(parent, name) }
+          : entry)),
+      })
     }
     api.fsRename({ sessionId, cwd }, path, name)
       .then((result) => {
@@ -1308,6 +1333,12 @@ export function FileTree(props: {
         onPathRenamed?.(path, result.path)
       })
       .catch((error: unknown) => {
+        // Roll the painted rows back (a retry of the same rename must find
+        // the old row again), then re-list the parent so whatever the server
+        // actually did (it may have renamed anyway before failing the
+        // response) shows up.
+        if (level?.entries !== undefined) storeLevel(parent, level)
+        retryDir(parent)
         setActionError(error instanceof Error ? error.message : String(error))
       })
   }
@@ -1794,6 +1825,15 @@ export function FileTree(props: {
    * Commit the inline new-folder name: Enter, blur, or the editor's own
    * cancel path. The ref guard makes the commit idempotent — a blur that
    * lands after Enter must not fire a second mkdir.
+   *
+   * OPTIMISTIC: the folder's row paints at the top of `dir`'s level the
+   * moment the name commits (the inline editor row WAS the placeholder; once
+   * it closes, the pre-optimistic build showed nothing until the mkdir came
+   * back). The server's name rule stays the referee — a refused name (a
+   * taken one the local snapshot did not list) rolls the synthetic row back
+   * and lands in the error strip. Success re-lists the level (`retryDir`),
+   * which is also the reconciliation: the fresh listing overwrites whatever
+   * the optimistic rows claim.
    */
   const commitNewFolder = (dir: string, raw: string): void => {
     if (newFolderRef.current === null) return
@@ -1806,6 +1846,13 @@ export function FileTree(props: {
       setActionError(t('newFolderInvalid'))
       return
     }
+    const level = dataRef.current[dir]
+    if (level?.entries !== undefined) {
+      storeLevel(dir, {
+        ...level,
+        entries: [{ name, path: joinChild(dir, name), isDir: true, hidden: false, isSymlink: false, broken: false }, ...level.entries],
+      })
+    }
     api.fsMkdir({ sessionId: live.sessionId, cwd: live.cwd }, dir, name)
       .then(() => {
         setActionError(null)
@@ -1813,6 +1860,12 @@ export function FileTree(props: {
         retryDir(dir)
       })
       .catch((error: unknown) => {
+        // Roll the optimistic row back (the snap-back paints before the wire
+        // answers the re-list), then re-list in BOTH arms: the server may
+        // have created the folder anyway before failing the response, and
+        // only a fresh listing settles what is actually on disk.
+        if (level?.entries !== undefined) storeLevel(dir, level)
+        retryDir(dir)
         setActionError(error instanceof Error ? error.message : String(error))
       })
   }
@@ -1841,6 +1894,13 @@ export function FileTree(props: {
    * `fs.createFile` (the server refuses a taken destination without truncating
    * it); a name the level already lists is refused here first, so the two
    * obvious mistakes never cost a round trip.
+   *
+   * OPTIMISTIC: the file's row paints at the top of `dir`'s level the moment
+   * the name commits (the `nameTaken` pre-check above has already cleared
+   * it against the current listing). A server refusal (a name the local
+   * snapshot did not know about, a reserved name) rolls the row back and
+   * lands in the error strip; success re-lists the level, whose fresh
+   * listing is the reconciliation.
    */
   const commitNewFile = (dir: string, raw: string): void => {
     if (newFileRef.current === null) return
@@ -1857,6 +1917,13 @@ export function FileTree(props: {
       setActionError(t('newFileExists'))
       return
     }
+    const level = dataRef.current[dir]
+    if (level?.entries !== undefined) {
+      storeLevel(dir, {
+        ...level,
+        entries: [{ name, path: joinChild(dir, name), isDir: false, hidden: false, isSymlink: false, broken: false }, ...level.entries],
+      })
+    }
     api.fsCreateFile({ sessionId: live.sessionId, cwd: live.cwd }, dir, name)
       .then(() => {
         setActionError(null)
@@ -1864,6 +1931,12 @@ export function FileTree(props: {
         retryDir(dir)
       })
       .catch((error: unknown) => {
+        // Roll the optimistic row back (the snap-back paints before the wire
+        // answers the re-list), then re-list in BOTH arms: the server may
+        // have created the file anyway before failing the response, and only
+        // a fresh listing settles what is actually on disk.
+        if (level?.entries !== undefined) storeLevel(dir, level)
+        retryDir(dir)
         setActionError(error instanceof Error ? error.message : String(error))
       })
   }

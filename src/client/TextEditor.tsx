@@ -62,18 +62,25 @@ import { splitMermaidBlocks } from './mermaid-blocks.ts'
 import { localeSignature, t } from './locales.ts'
 import { HTML_IFRAME_SANDBOX } from './html-preview.ts'
 import { emitFileSaved, type EditorToolbarState, type FileViewerProps } from './service.ts'
+import { readEditorMode, readEditorScroll, writeEditorMode, writeEditorScroll } from './editor-view-memory.ts'
 import css from './sidebar.module.css'
 
 /** Previewable files (rendered output vs source editing). */
 type ViewMode = 'preview' | 'edit'
 
-/** Per-file preview scroll memory. Module-level so it survives viewer
- *  remounts: the save-then-switch-to-preview reload (EditorHost #215 case B)
- *  rebuilds the whole TextEditor instance, and without this the preview
- *  would remount at the top. Keyed by session + path; a fresh entry reads 0
- *  (new file opens at the top), re-opens/toggles restore the last position. */
-const previewScrollMemory = new Map<string, number>()
-const previewScrollKey = (scope: { sessionId: string }, path: string): string => `${scope.sessionId}::${path}`
+/**
+ * Per-file preview scroll memory, persisted (editor-view-memory.ts): the
+ * module Map the pre-persistence build used survives viewer remounts only —
+ * the save-then-switch-to-preview reload (EditorHost #215 case B) rebuilds
+ * the whole TextEditor instance, and a page RELOAD rebuilt the module too.
+ * The store keeps the same in-session Map semantics (synchronous reads) and
+ * adds the localStorage write-through: a re-opened tab, or a reloaded page,
+ * comes back to where the reader scrolled to — the reader's OWN position,
+ * never a link's landing line (that stays the one-shot `tab.line` channel,
+ * which the layout persistence deliberately refuses to restore; see
+ * state.ts). Keyed by session + path; a fresh entry reads 0 (new file opens
+ * at the top), re-opens/toggles restore the last position.
+ */
 
 /** Whether two spellings are the SAME document — byte-equal, or equal once
  *  line endings are normalized CRLF/CR → LF. Line endings are not content:
@@ -86,7 +93,12 @@ function sameDocument(a: string, b: string): boolean {
 
 export function TextEditor(props: FileViewerProps) {
   const { ctx, scope, path, viewerId, content, size, largeFile, line } = props
-  const [mode, setMode] = useState<ViewMode>('preview')
+  // The mode is the reader's last CHOICE for this file (editor-view-memory.ts):
+  // a persisted 'edit' reopens editing; anything else — a fresh file, a
+  // stored 'preview', a navigation — starts in the born-default preview. A
+  // link's landing line can still force the editor open below (the one-shot
+  // `line` effect), which is a navigation, not a remembered preference.
+  const [mode, setMode] = useState<ViewMode>(() => readEditorMode(scope, path) ?? 'preview')
   /** The editor's current text (null while clean); preview renders this. */
   const [draft, setDraft] = useState<string | null>(null)
   const [dirty, setDirty] = useState(false)
@@ -250,7 +262,7 @@ export function TextEditor(props: FileViewerProps) {
    *  element, so capture it on scroll and restore after each remount. Seeded
    *  from the module-level per-file memory so a full viewer rebuild
    *  (save-then-switch-to-preview reload) also keeps the position. */
-  const previewScrollRef = useRef(previewScrollMemory.get(previewScrollKey(scope, path)) ?? 0)
+  const previewScrollRef = useRef(readEditorScroll(scope, path))
   /** True while a programmatic restore is in flight; raw scroll events caused
    *  by the restore (or by the browser clamping a collapsed reload container
    *  to 0) must not overwrite the remembered position. */
@@ -298,9 +310,10 @@ export function TextEditor(props: FileViewerProps) {
     }
   }, [ctx])
 
-  // A new file (tab switch) starts clean: fresh preview mode, no draft.
+  // A new file (tab switch) starts clean: the remembered (or default)
+  // preview mode for THAT file, no draft.
   useEffect(() => {
-    setMode('preview')
+    setMode(readEditorMode(scope, path) ?? 'preview')
     setDraft(null)
     setDirty(false)
     setSaveState('idle')
@@ -316,7 +329,7 @@ export function TextEditor(props: FileViewerProps) {
   // A different file switches the remembered preview scroll position to that
   // file's own entry (first open: none, so the preview starts at the top).
   useEffect(() => {
-    previewScrollRef.current = previewScrollMemory.get(previewScrollKey(scope, path)) ?? 0
+    previewScrollRef.current = readEditorScroll(scope, path)
   }, [scope, path])
 
   // Create the CodeMirror editor once the content is loaded. The view owns
@@ -948,11 +961,25 @@ export function TextEditor(props: FileViewerProps) {
     lastToolbarRef.current = key
     props.onToolbarState?.(state)
   })
+  /**
+   * The USER-facing mode switch: flips the view AND records the choice
+   * (editor-view-memory.ts — toolbar buttons here and the host's merged-mode
+   * header below both go through this). Navigations must keep the raw
+   * `setMode`: the `line` effect's forced editor open is a one-shot link
+   * jump, not a remembered preference.
+   */
+  const switchMode = (next: ViewMode): void => {
+    setMode(next)
+    writeEditorMode(scope, path, next)
+  }
+
   useEffect(() => {
     if (!hostToolbar) return
-    // `save` reads live refs only, and `setMode` is the stable state setter —
-    // registering this render's closures is safe for the mount's lifetime.
-    props.onToolbarControls?.({ setMode, save })
+    // `save` reads live refs only, and `switchMode` closes over the current
+    // (scope, path) — registering this render's closures is safe for the
+    // mount's lifetime (the host header's clicks are USER choices, so they
+    // record through the same seam the local toolbar uses).
+    props.onToolbarControls?.({ setMode: switchMode, save })
     return () => { props.onToolbarControls?.(null) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hostToolbar])
@@ -982,14 +1009,14 @@ export function TextEditor(props: FileViewerProps) {
             <button
               type="button"
               className={clsx(css.editorModeButton, mode === 'preview' && css.editorModeActive)}
-              onClick={() => { setMode('preview') }}
+              onClick={() => { switchMode('preview') }}
             >
               {t('preview')}
             </button>
             <button
               type="button"
               className={clsx(css.editorModeButton, mode === 'edit' && css.editorModeActive)}
-              onClick={() => { setMode('edit') }}
+              onClick={() => { switchMode('edit') }}
             >
               {t('edit')}
             </button>
@@ -1006,7 +1033,7 @@ export function TextEditor(props: FileViewerProps) {
               // The panel lives in the CodeMirror surface: in preview mode the
               // editor is hidden, so switch to edit first (the search panel is
               // not part of the preview).
-              if (mode === 'preview' && (markdown || html || jsonl)) setMode('edit')
+              if (mode === 'preview' && (markdown || html || jsonl)) switchMode('edit')
               const view = viewRef.current
               if (view === null) return
               view.focus()
@@ -1088,7 +1115,10 @@ export function TextEditor(props: FileViewerProps) {
             const el = event.currentTarget
             if (!restoringRef.current && el.scrollHeight > el.clientHeight) {
               previewScrollRef.current = el.scrollTop
-              previewScrollMemory.set(previewScrollKey(scope, path), el.scrollTop)
+              // Write through to the persisted bucket (throttled inside):
+              // this is the READER's position, the only thing the memory is
+              // allowed to hold — never a link's landing target.
+              writeEditorScroll(scope, path, el.scrollTop)
             }
             if (!anchorThrottleRef.current) {
               anchorThrottleRef.current = true

@@ -98,6 +98,25 @@ interface ChangesMeta {
    * request, and re-opening the SAME path still re-arms the git lens.
    */
   gitPathFilterSeq?: number
+  /**
+   * The git lens' collapsed directory rows (`s:`/`u:`-prefixed, see
+   * GitLensProps.initialCollapsed): the fold state survives lens switches
+   * and reloads, like the lens choice and the path filter do.
+   */
+  gitCollapsed?: string[]
+  /**
+   * The git lens' path-filter INPUT buffer (the uncommitted half of the
+   * filter UI): mid-typing text survives a lens switch or a reload. An empty
+   * string is stored as the field's ABSENCE, like every other cleared draft.
+   */
+  gitFilterDraft?: string
+  /**
+   * The git lens' selected checkout (an absolute worktree path): the
+   * reader's explicit choice (or the lens' recorded automatic one) comes
+   * back on a remount instead of re-running the first-pass auto-select. A
+   * path that no longer exists falls back to the inventory's own choice.
+   */
+  gitWorktree?: string
 }
 
 /**
@@ -338,10 +357,20 @@ export function ChangesTab({ ctx, store, scope, tab, visible, onOpenFile, onOpen
     return { kind: 'op', path: selection.path, op, prior: knownContentBefore(ops, selection.path, op) }
   }, [selection, ops])
 
-  /** Persist a meta patch onto the tab (lens choice, pane height). */
+  /**
+   * Persist a meta patch onto the tab (lens choice, pane height, git-lens
+   * fold set / filter buffer / checkout). Patches accumulate in a ref
+   * between renders: two quick folds land before React re-renders with the
+   * fresh `tab.meta`, and a plain spread of the STALE meta would silently
+   * drop the first patch. The ref never resets within a tab (a scope switch
+   * resets the tab's dynamic state, not its persisted meta), and replaying
+   * an already-persisted patch is idempotent.
+   */
+  const pendingMetaRef = useRef<ChangesMeta>({})
   const patchMeta = (patch: ChangesMeta): void => {
+    pendingMetaRef.current = { ...pendingMetaRef.current, ...patch }
     ctx.get('betterSidebar')?.updateTab(tab.id, {
-      meta: { ...(tab.meta as ChangesMeta | undefined ?? {}), ...patch },
+      meta: { ...(tab.meta as ChangesMeta | undefined ?? {}), ...pendingMetaRef.current },
     }, scope.sessionId)
   }
 
@@ -468,6 +497,12 @@ export function ChangesTab({ ctx, store, scope, tab, visible, onOpenFile, onOpen
             refreshTick={refreshTick}
             pathFilter={gitPathFilter}
             onPathFilterChange={changeGitPathFilter}
+            initialCollapsed={meta.gitCollapsed}
+            onCollapsedChange={(keys) => { patchMeta({ gitCollapsed: keys }) }}
+            initialFilterDraft={meta.gitFilterDraft}
+            onFilterDraftChange={(draft) => { patchMeta(draft === '' ? { gitFilterDraft: undefined } : { gitFilterDraft: draft }) }}
+            initialWorktree={meta.gitWorktree}
+            onWorktreeChange={(path) => { patchMeta(path === undefined ? { gitWorktree: undefined } : { gitWorktree: path }) }}
             onOpenFile={onOpenFile ?? (() => { /* no-op */ })}
             onPreview={previewGit}
             selectedRef={previewTarget !== null && previewTarget.kind === 'git' ? previewTarget.ref : null}

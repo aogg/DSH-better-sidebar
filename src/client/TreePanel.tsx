@@ -34,7 +34,8 @@ import { api } from './api.ts'
 import type { BetterSidebarService } from './service.ts'
 import { ancestorDirs } from './state.ts'
 import { FileTree } from './FileTree.tsx'
-import { DEFAULT_FILE_TREE_SORT, type FileTreeSort } from './file-tree-sort.ts'
+import { type FileTreeSort } from './file-tree-sort.ts'
+import { readTreePanelQuery, readTreePanelSort, TREE_PANEL_DEFAULT_SORT, writeTreePanelQuery, writeTreePanelSort } from './tree-panel-prefs.ts'
 import { IconUploadOutline16 } from './icons.tsx'
 import type { OpenInApp } from './open-in-app.ts'
 import type { OpenWithTarget } from './open-with.ts'
@@ -133,17 +134,42 @@ export function TreePanel(props: {
     openWithShowPluginTargets, gitBadges, exclude,
     onReferenceFile, onPathRenamed, onPathDeleted, onPathMoved, onAddToSearch, visible, full, service,
   } = props
-  const [query, setQuery] = useState('')
+  // The search query and the row sort persist per session (tree-panel-prefs.ts):
+  // the sort is the reader's stable row-order choice, the query is what the
+  // panel was narrowing when they left — a reopened tab restores both. The
+  // setters below are the ONLY writers, so the bucket and the state can
+  // never drift.
+  const [query, setQueryState] = useState(() => readTreePanelQuery(sessionId))
+  const setQuery = (next: string): void => {
+    setQueryState(next)
+    writeTreePanelQuery(sessionId, next)
+  }
   const [results, setResults] = useState<{ matches: string[]; dirs: string[]; truncated: boolean } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [refreshTick, setRefreshTick] = useState(0)
   /**
    * The explorer's row order (the header's sort control). Starts at the
-   * default — name order, folders first — which is the order the host already
-   * returns, so the tree looks exactly as it did before the control existed.
+   * session's persisted choice — falling back to the default (name order,
+   * folders first), which is the order the host already returns, so the tree
+   * looks exactly as it did before the control existed.
    */
-  const [sort, setSort] = useState<FileTreeSort>(DEFAULT_FILE_TREE_SORT)
+  const [sort, setSortState] = useState<FileTreeSort>(() => readTreePanelSort(sessionId) ?? TREE_PANEL_DEFAULT_SORT)
+  // The updater form is deliberately avoided here: the storage write must
+  // run ONCE per user pick, and React may invoke a state updater twice
+  // (Strict Mode). The render-scope `sort` is fresh at every menu click.
+  const setSort = (next: FileTreeSort | ((current: FileTreeSort) => FileTreeSort)): void => {
+    const resolved = typeof next === 'function' ? next(sort) : next
+    setSortState(resolved)
+    writeTreePanelSort(sessionId, resolved)
+  }
   const [sortOpen, setSortOpen] = useState(false)
+
+  // A session swap (the panel instance surviving it) re-seeds both from the
+  // new session's stored pair.
+  useEffect(() => {
+    setQueryState(readTreePanelQuery(sessionId))
+    setSortState(readTreePanelSort(sessionId) ?? TREE_PANEL_DEFAULT_SORT)
+  }, [sessionId])
 
   // The tree caches loaded directories per refresh tick, so content changed
   // outside DSH (another editor, a sync tool) stays stale until the manual

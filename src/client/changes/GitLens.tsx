@@ -43,6 +43,7 @@ import type { Context } from '../../context-types.ts'
 import type { GitLineCounts, GitLogEntry, GitStatusEntry, GitStatusResult, GitWorktree, SessionScope } from '../api.ts'
 import { api, SidebarApiError } from '../api.ts'
 import { builtinFileIcon, builtinFolderIcon } from '../file-icons.tsx'
+import { readGitCommitDrafts, writeGitCommitDraft } from '../git-commit-drafts.ts'
 import { useGitWatch } from '../git-push.ts'
 import { baseName, relativeTo } from '../paths.ts'
 import { resolveSidebarPath } from '../paths.ts'
@@ -76,6 +77,10 @@ function isUntrackedStatus(status: GitFileStatus): boolean {
 }
 
 /** The porcelain tone → the kit badge tone (a copy reads as a rename). */
+/** How long the filter input's buffer waits before one tab-meta write (the
+ *  typing-burst debounce; see the persistence block inside the lens). */
+const FILTER_DRAFT_FLUSH_MS = 400
+
 const BADGE_TONE: Record<GitTone, StatusTone> = {
   modified: 'modified',
   added: 'added',
@@ -400,6 +405,30 @@ export interface GitLensProps {
   /** Set/clear the history path filter (absent → the lens renders no filter
    *  UI and the prop, if any, is taken as read-only). */
   onPathFilterChange?: (next: string | null) => void
+  /** The persisted collapsed-directory keys (`s:`/`u:`-prefixed, the tab
+   *  meta's seed): a remount — a lens switch or a reload — comes back with
+   *  the same folds. Absent = everything expanded (the born default). */
+  initialCollapsed?: readonly string[]
+  /** Persist a collapsed-set change (the changes tab writes it into the tab
+   *  meta). Absent → the folds stay mount-local, as before. */
+  onCollapsedChange?: (keys: readonly string[]) => void
+  /** The persisted path-filter INPUT buffer (the uncommitted half of the
+   *  filter UI, the tab meta's seed): mid-typing text survives a lens switch
+   *  or a reload. Absent = an empty input. */
+  initialFilterDraft?: string
+  /** Persist the filter input buffer (debounced by the lens — one meta write
+   *  per typing burst, not per keystroke). Absent → no persistence. */
+  onFilterDraftChange?: (draft: string) => void
+  /** The persisted selected checkout (the tab meta's seed): a remount
+   *  restores the reader's explicit worktree choice instead of re-running
+   *  the first-pass automatic selection. A path that is no longer listed
+   *  falls back to the inventory's own choice (runOnce's `stillListed`
+   *  check). Absent = no persisted choice. */
+  initialWorktree?: string
+  /** Persist the selected checkout (every selection change, automatic
+   *  included — the recorded choice is whatever the lens is showing).
+   *  Absent → no persistence. */
+  onWorktreeChange?: (path: string | undefined) => void
   /** The tab's context, for the registered file/folder icon chain (absent →
    *  the host's built-in artwork, exactly like the file tree falls back). */
   ctx?: Context
@@ -413,7 +442,10 @@ export interface GitLensProps {
  * (`s:`/`u:`) so the two never fight over one row.
  */
 export const GitLens = forwardRef<LensControl, GitLensProps>(function GitLens(props, ref) {
-  const { scope, onOpenFile, onPreview, selectedRef, visible, refreshTick = 0, ctx, pathFilter = null, onPathFilterChange } = props
+  const {
+    scope, onOpenFile, onPreview, selectedRef, visible, refreshTick = 0, ctx, pathFilter = null, onPathFilterChange,
+    initialCollapsed, initialFilterDraft, initialWorktree,
+  } = props
   /** The filter at call time: the refresh chain's callbacks are stable, so
    *  they read the CURRENT filter through this ref instead of closing over
    *  the prop that was live when they were built. */
@@ -431,7 +463,12 @@ export const GitLens = forwardRef<LensControl, GitLensProps>(function GitLens(pr
   ), [service])
 
   const [worktrees, setWorktrees] = useState<GitWorktree[]>([])
-  const [selectedWorktree, setSelectedWorktree] = useState<string | undefined>()
+  // The checkout selection seeds from the tab meta (see GitLensProps
+  // .initialWorktree): a remount restores the reader's explicit choice and
+  // marks the automatic first-pass preference as done — an explicit choice,
+  // persisted or not, never gets second-guessed by the auto-select. A path
+  // that no longer exists falls back through runOnce's `stillListed` check.
+  const [selectedWorktree, setSelectedWorktree] = useState<string | undefined>(() => initialWorktree || undefined)
   const [repoRoot, setRepoRoot] = useState<string | undefined>()
   /** Every repository of the session workspace, kept once discovered: the
    *  status of a SELECTED child reports only itself, so the selector's option
@@ -479,12 +516,19 @@ export const GitLens = forwardRef<LensControl, GitLensProps>(function GitLens(pr
    *  and a staged row, so a draft typed against another project would submit
    *  verbatim under this one. Keyed rather than cleared on a scope swap, so a
    *  kept-mounted tab shows a conversation its own message when it comes back
-   *  (#712). */
-  const [commitDrafts, setCommitDrafts] = useState<Record<string, string>>({})
+   *  (#712). The map is seeded from the persisted bucket (git-commit-drafts.ts)
+   *  and every writeDraft writes through, so a draft survives a reload, a
+   *  lens unmount and a page close; the success callback's `writeDraft('')`
+   *  (see `commit`) clears the scope's bucket entry along with the map's. */
+  const [commitDrafts, setCommitDrafts] = useState<Record<string, string>>(() => ({ ...readGitCommitDrafts() }))
   const draftKey = `${scope.sessionId}\u0000${scope.cwd ?? ''}`
   const commitMsg = commitDrafts[draftKey] ?? ''
   const writeDraft = (text: string): void => {
     setCommitDrafts(prev => ({ ...prev, [draftKey]: text }))
+    // Write through ('' = the commit landed — the scope's draft leaves the
+    // bucket with it). The write is idempotent on `text`, so a doubled
+    // updater invocation (Strict Mode) cannot corrupt the bucket.
+    writeGitCommitDraft(draftKey, text)
   }
   const [busy, setBusy] = useState(false)
   /** Whether a commit-message suggestion is being generated host-side (the
@@ -522,19 +566,59 @@ export const GitLens = forwardRef<LensControl, GitLensProps>(function GitLens(pr
   const [confirm, setConfirm] = useState<ConfirmState | null>(null)
   /** Collapsed directory rows, keyed per GROUP + path: a directory that has
    *  changes on both sides folds independently in each section (and the two
-   *  groups never fight over one key). Default: everything expanded. */
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set<string>())
+   *  groups never fight over one key). Default: everything expanded — or the
+   *  tab meta's persisted fold set, when the caller hands one over. */
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set<string>(initialCollapsed ?? []))
   /** The path-filter input's buffer (the inactive half of the filter UI; a
-   *  committed filter replaces the input with its chip). */
-  const [filterDraft, setFilterDraft] = useState('')
+   *  committed filter replaces the input with its chip). Seeded from the tab
+   *  meta so mid-typing text survives a lens switch or a reload. */
+  const [filterDraft, setFilterDraftState] = useState(initialFilterDraft ?? '')
+
+  // ── Tab-meta persistence of the fold set and the filter buffer. The
+  //    callbacks ride refs (the callers pass fresh inline arrows every
+  //    render; the effects below must not churn on that identity). ────────
+  const onCollapsedChangeRef = useRef(props.onCollapsedChange)
+  onCollapsedChangeRef.current = props.onCollapsedChange
+  const onFilterDraftChangeRef = useRef(props.onFilterDraftChange)
+  onFilterDraftChangeRef.current = props.onFilterDraftChange
+  const onWorktreeChangeRef = useRef(props.onWorktreeChange)
+  onWorktreeChangeRef.current = props.onWorktreeChange
+  /** The first collapsed effect run reports the SEED back — skip it, the
+   *  meta already holds those keys. */
+  const collapsedReported = useRef(false)
+  useEffect(() => {
+    if (!collapsedReported.current) {
+      collapsedReported.current = true
+      return
+    }
+    onCollapsedChangeRef.current?.([...collapsed])
+  }, [collapsed])
+  /** One meta write per typing burst: the buffer is low-value (an uncommitted
+   *  half of a filter), so the trailing 400ms tail losing the last characters
+   *  on an unmount is an accepted trade for not writing meta per keystroke. */
+  const filterDraftTimer = useRef<number | undefined>(undefined)
+  const setFilterDraft = (value: string): void => {
+    setFilterDraftState(value)
+    if (filterDraftTimer.current !== undefined) window.clearTimeout(filterDraftTimer.current)
+    if (onFilterDraftChangeRef.current === undefined) return
+    const notify = onFilterDraftChangeRef.current
+    filterDraftTimer.current = window.setTimeout(() => {
+      filterDraftTimer.current = undefined
+      notify(value)
+    }, FILTER_DRAFT_FLUSH_MS)
+  }
+  useEffect(() => () => {
+    if (filterDraftTimer.current !== undefined) window.clearTimeout(filterDraftTimer.current)
+  }, [])
 
   /** The selected checkout, readable synchronously by the refresh chain
    *  without making every callback depend on the state it writes. */
-  const chosenPathRef = useRef<string | undefined>(undefined)
+  const chosenPathRef = useRef<string | undefined>(initialWorktree || undefined)
   /** The automatic preference for a dirty linked checkout runs ONCE per
    *  scope: after it (or after any explicit user choice) a later re-list
-   *  must never yank the view off the checkout the user is working in. */
-  const autoSelectDone = useRef(false)
+   *  must never yank the view off the checkout the user is working in. A
+   *  persisted choice counts as explicit — the seed skips the auto-select. */
+  const autoSelectDone = useRef(Boolean(initialWorktree))
   /** The scope and repo the git calls target, readable at call time: a repo
    *  switch refreshes with the NEW root even before React re-renders. */
   const scopeRef = useRef<{ sessionId: string; cwd: string | undefined }>({ sessionId: scope.sessionId, cwd: scope.cwd })
@@ -592,10 +676,14 @@ export const GitLens = forwardRef<LensControl, GitLensProps>(function GitLens(pr
     if (repositories !== undefined && repositories.length > 1) setRepoChoices(repositories)
   }, [snapshot])
 
-  /** Select one checkout (or none) and remember the choice synchronously. */
+  /** Select one checkout (or none) and remember the choice synchronously.
+   *  Every selection (user pick, repo switch reset, first-pass automatic)
+   *  reports through the persistence callback — the recorded choice is
+   *  whatever the lens is showing. */
   const selectWorktree = (target: string | undefined): void => {
     chosenPathRef.current = target
     setSelectedWorktree(target)
+    onWorktreeChangeRef.current?.(target)
   }
 
   /** Drop every checkout-derived surface before another one loads. ONLY a
@@ -726,16 +814,26 @@ export const GitLens = forwardRef<LensControl, GitLensProps>(function GitLens(pr
   // Mount / scope change: reset every piece of per-scope state, then load.
   // A tab mounted while hidden loads nothing (its status store has no visible
   // consumer either); the rising-edge catch-up below loads it on screen.
+  // The MOUNT run must not reset the checkout seed: the persisted choice
+  // (initialWorktree) is already in chosenPathRef/selectedWorktree, and a
+  // reset here would wipe it before the first refresh could keep it. Only a
+  // real session/cwd change resets the derived state — and its checkout
+  // reset reports through the persistence callback, clearing the meta seed
+  // with it.
+  const scopeEffectArmed = useRef(false)
   useEffect(() => {
+    const remount = scopeEffectArmed.current
+    scopeEffectArmed.current = true
     scopeGen.current += 1
     gate.current = { inFlight: false, queued: false, queuedSilent: true }
-    autoSelectDone.current = false
-    chosenPathRef.current = undefined
-    repoRootRef.current = undefined
-    setWorktrees([])
-    setSelectedWorktree(undefined)
-    setRepoRoot(undefined)
-    setRepoChoices([])
+    if (remount) {
+      autoSelectDone.current = false
+      selectWorktree(undefined)
+      repoRootRef.current = undefined
+      setWorktrees([])
+      setRepoRoot(undefined)
+      setRepoChoices([])
+    }
     clearDerived()
     setViewError(null)
     // The three destructive entry points are aimed at a ROW of the previous
@@ -917,9 +1015,8 @@ export const GitLens = forwardRef<LensControl, GitLensProps>(function GitLens(pr
   const chooseRepo = (target: string): void => {
     if (target === repoRoot) return
     autoSelectDone.current = true
-    chosenPathRef.current = undefined
     repoRootRef.current = target
-    setSelectedWorktree(undefined)
+    selectWorktree(undefined)
     setRepoRoot(target)
     setWorktrees([])
     clearDerived()

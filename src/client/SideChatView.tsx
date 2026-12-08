@@ -104,6 +104,7 @@ import { api } from './api.ts'
 import { parkSidechatReopen, sidechatThreadIdOf } from './sidechat-thread.ts'
 import { useSidechatPush } from './use-sidechat-push.ts'
 import { sidechatWindows } from './sidechat-windows.ts'
+import { readSidechatDraft, writeSidechatDraft } from './sidechat-draft.ts'
 import { markSidechatThreadRead, sidechatReadStore } from './sidechat-unread.ts'
 import { openHistorySession } from './history-jump.ts'
 import { t, relativeTime } from './locales.ts'
@@ -708,7 +709,10 @@ export function SideChatView(props: SideChatViewProps): React.ReactNode {
    *  pull — no timer. */
   const runningRows = useMemo(() => globalRows.filter(row => row.running), [globalRows])
 
-  const [composer, setComposer] = useState('')
+  // The composer draft is persisted per thread (sidechat-draft.ts): a bound
+  // tab restores its thread's draft on mount; an unbound fresh tab starts
+  // empty (no thread to key it to — the first message IS the thread).
+  const [composer, setComposer] = useState(() => (threadId === undefined ? '' : readSidechatDraft(threadId)))
   const [busy, setBusy] = useState<'starting' | 'sending' | 'saving' | 'archiving' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
@@ -892,7 +896,12 @@ export function SideChatView(props: SideChatViewProps): React.ReactNode {
       window.clearTimeout(copiedIdTimerRef.current)
       copiedIdTimerRef.current = undefined
     }
+    // The composer follows the binding: the freshly bound thread's stored
+    // draft comes back (its own bucket entry, sidechat-draft.ts). An unbind
+    // (threadId → undefined) keeps whatever the reader has typed — the text
+    // is still headed for whatever thread they send it to.
     if (threadId !== undefined) {
+      setComposer(readSidechatDraft(threadId))
       void fetchInfo(threadId)
       window.setTimeout(() => composerRef.current?.focus(), 0)
     }
@@ -1396,6 +1405,9 @@ export function SideChatView(props: SideChatViewProps): React.ReactNode {
     try {
       await api.sidechatPrompt(threadId, text)
       setComposer('')
+      // The message is in: the thread's stored draft leaves with it (an empty
+      // write removes the bucket entry, see sidechat-draft.ts).
+      writeSidechatDraft(threadId, '')
       const field = composerRef.current
       if (field !== null) field.style.height = ''
       void fetchThread(threadId)
@@ -1621,6 +1633,10 @@ export function SideChatView(props: SideChatViewProps): React.ReactNode {
           rows={1}
           onChange={event => {
             setComposer(event.target.value)
+            // Write through to the per-thread bucket (sidechat-draft.ts): a
+            // tab switch, a floating window or a reload picks the text back
+            // up. No thread bound yet → nothing to key it to, memory only.
+            if (threadId !== undefined) writeSidechatDraft(threadId, event.target.value)
             growComposer()
           }}
           onKeyDown={event => {

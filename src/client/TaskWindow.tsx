@@ -38,8 +38,70 @@ import css from './tasks-graph.module.css'
 /** The wire code of a stale-revision write (see src/team-routes.ts). */
 const CONFLICT_CODE = 'team-conflict'
 
-/** One mutation outcome: success, or a rejection the window must report. */
-type MutationOutcome = { ok: true } | { ok: false; code?: string; message: string }
+/** One mutation outcome: success (with the committed view when the route
+ *  hands one back — `teams.taskUpdate` always does), or a rejection the
+ *  window must report. */
+type MutationOutcome =
+  | { ok: true; value?: SidebarTeamTaskView }
+  | { ok: false; code?: string; message: string }
+
+/**
+ * The optimistic override: the status/owner pair this window paints for one
+ * task while its own mutation is in flight, plus the revision it claims
+ * (predicted base+1 before the response, the committed value after it).
+ *
+ * It exists so the head badge, the footer's state machine and the owner
+ * picker react the moment a button is clicked instead of one round trip
+ * later — the board's read path is the Lead Session's projection, which
+ * otherwise lands the new state only after the next push. The projection
+ * stays the referee: the override retires the moment it delivers this task
+ * at or past the override's revision (see the retire effect in TaskWindow),
+ * and any rejection clears it outright, so a conflict snaps the badge back
+ * together with the conflict note.
+ */
+interface TaskOverride {
+  taskId: string
+  /** The revision this override claims (predicted = base + 1). */
+  revision: number
+  status: SidebarTeamTaskView['status']
+  ownerName: string | undefined
+}
+
+/** Adopt a committed view as the override (the response's authoritative
+ *  revision/status/owner replace whatever the click predicted). */
+function overrideOf(view: SidebarTeamTaskView): TaskOverride {
+  return { taskId: view.id, revision: view.revision, status: view.status, ownerName: view.ownerName }
+}
+
+/**
+ * The state each action predicts, before the wire answers:
+ * - claim: pending → in_progress (the window's own state machine comment).
+ * - complete: in_progress → completed.
+ * - reopen: completed → pending (back to the queue, claimable again — the
+ *   footer offers claim only on `pending`). If the service reopens to a
+ *   different status the committed view corrects the badge one round trip
+ *   later; the flip is a prediction, never an authority.
+ * - reassign: the picked owner (`''` = the unowned pool), status untouched.
+ * Owner fields the service also moves (a claim may hand the task to a
+ * member) are NOT predicted — the badge is the thing that must flip; the
+ * adopted view settles the owner when the response lands.
+ */
+function optimisticOf(
+  action: 'claim' | 'complete' | 'reopen' | 'reassign',
+  task: SidebarTeamTaskView,
+  owner?: string,
+): TaskOverride {
+  return {
+    taskId: task.id,
+    revision: task.revision + 1,
+    status: action === 'claim'
+      ? 'in_progress'
+      : action === 'complete'
+        ? 'completed'
+        : action === 'reopen' ? 'pending' : task.status,
+    ownerName: action === 'reassign' ? (owner === '' ? undefined : owner) : task.ownerName,
+  }
+}
 
 /**
  * The plugin's own multi-line input: the host primitive set ships no
@@ -292,23 +354,61 @@ export function TaskWindow(props: TaskWindowProps): ReactNode {
 
   const teammates = members.filter(member => member.role === 'teammate')
 
-  /** Run one CAS mutation with the shared busy/conflict handling. */
+  /** The optimistic override (see {@link TaskOverride}): set the instant a
+   *  flip-capable mutation is clicked, adopted to the committed view when the
+   *  route answers ok, cleared on any rejection. Null = the projection speaks. */
+  const [override, setOverride] = useState<TaskOverride | null>(null)
+  /**
+   * The task the window renders: the override while it is NEWER than the
+   * board's projection (in flight, or committed but not yet pushed), else the
+   * projection itself. Everything downstream — the head badge, the footer's
+   * state machine, the owner picker AND every CAS `expectedRevision` below —
+   * reads this, so a fast follow-up action CASes against the committed
+   * revision even before the projection has caught up (CASing the stale
+   * projected revision would turn the very next click into a conflict).
+   */
+  const taskView = override !== null && task !== undefined
+    && task.id === override.taskId && task.revision < override.revision
+    ? { ...task, revision: override.revision, status: override.status, ownerName: override.ownerName }
+    : task
+  // The override's lifetime: the projection is the referee. Once it delivers
+  // THIS task at or past the override's revision the real data takes over; a
+  // subject swap or create mode drops it outright.
+  useEffect(() => {
+    if (override === null) return
+    if (task === undefined || task.id !== override.taskId || task.revision >= override.revision) setOverride(null)
+  }, [override, task])
+
+  /** Run one CAS mutation with the shared busy/conflict handling. `flip` is
+   *  the optimistic prediction (claim/complete/reopen/reassign): it paints
+   *  the badge BEFORE the request leaves and rolls back with the note when
+   *  the route refuses. */
   const mutate = async (
     action: () => Promise<MutationOutcome>,
-    options: { close?: boolean } = {},
+    options: { close?: boolean; flip?: TaskOverride } = {},
   ): Promise<void> => {
     if (busy) return
     setBusy(true)
     setNote(undefined)
+    if (options.flip !== undefined) setOverride(options.flip)
     try {
       const result = await action()
       if (result.ok) {
+        // Success adopts the committed view the route hands back — the
+        // authoritative revision/status/owner replaces the prediction, and
+        // the projection confirms it when its push lands (the retire effect
+        // then hands rendering back to the board's data).
+        if (result.value !== undefined) setOverride(overrideOf(result.value))
         if (options.close === true) onClose()
         else setEditing(false)
         // No refresh call: the board is read off the Lead Session's
         // projection, so a committed revision lands in this window's props
         // by itself.
       } else {
+        // Rejected (a stale-revision conflict is the common shape): the
+        // prediction snaps back to the projection's state and the note says
+        // why — the conflict wording, not a generic failure.
+        setOverride(null)
         setNote(result.code === CONFLICT_CODE
           ? t('teamTaskConflict')
           : t('teamTaskError', { message: result.message }))
@@ -316,14 +416,19 @@ export function TaskWindow(props: TaskWindowProps): ReactNode {
     } catch (error) {
       // `writeTask` turns every WIRE failure into a result above; this arm is
       // for a programming error or a caller bug, which must not turn into an
-      // unhandled rejection inside a click handler.
+      // unhandled rejection inside a click handler. The prediction rolls back
+      // like any other rejection.
+      setOverride(null)
       setNote(t('teamTaskError', { message: error instanceof Error ? error.message : String(error) }))
     } finally {
       setBusy(false)
     }
   }
 
-  /** Save the draft (create closes the window; edit returns to the view). */
+  /** Save the draft (create closes the window; edit returns to the view).
+   *  The edit arm CASes against `taskView.revision` — with an override active
+   *  (a just-committed flip the projection has not echoed yet) that is the
+   *  committed revision, not the stale projected one. */
   const save = (): void => {
     const nextSubject = subject.trim()
     if (nextSubject === '') return
@@ -338,22 +443,26 @@ export function TaskWindow(props: TaskWindowProps): ReactNode {
         })
       : api.teamsTaskUpdate(rootId, {
         taskId: task.id,
-        expectedRevision: task.revision,
+        // `taskView ?? task`: with an override active this is the committed
+        // revision; without one it IS task.revision (task is defined here —
+        // the `creating` alias is false — so the fallback never fires).
+        expectedRevision: (taskView ?? task).revision,
         action: 'edit',
         subject: nextSubject,
         description: description.trim(),
       })), { close: creating })
   }
 
-  /** Reassign the task (or return it to the unowned pool). */
+  /** Reassign the task (or return it to the unowned pool). The owner pill
+   *  flips immediately (the flip) and rolls back with the note on a refusal. */
   const reassign = (owner: string): void => {
-    if (task === undefined || busy) return
+    if (taskView === undefined || busy) return
     void mutate(() => api.teamsTaskUpdate(rootId, {
-      taskId: task.id,
-      expectedRevision: task.revision,
+      taskId: taskView.id,
+      expectedRevision: taskView.revision,
       action: 'reassign',
       ...(owner === '' ? {} : { owner }),
-    }))
+    }), { flip: optimisticOf('reassign', taskView, owner) })
   }
 
   return (
@@ -401,7 +510,7 @@ export function TaskWindow(props: TaskWindowProps): ReactNode {
                 </Button>
               </>
             )
-            : task === undefined ? null : (
+            : taskView === undefined ? null : (
               <>
                 <Button
                   variant="outline"
@@ -419,8 +528,13 @@ export function TaskWindow(props: TaskWindowProps): ReactNode {
                   transition rather than promise one that cannot happen. One
                   primary per window: it is the affirmative change, so 编辑
                   stays a plain outline and 删除 keeps the danger ink.
+                  Every flip-capable click ALSO paints its predicted state
+                  immediately (the `flip`): the badge turns while the request
+                  is still on the wire, and a refusal snaps it back together
+                  with the note. Delete stays request-ordered (it closes the
+                  window on success and the two-step arming is its feedback).
                 */}
-                {task.status === 'completed'
+                {taskView.status === 'completed'
                   ? (
                     <Button
                       variant="primary"
@@ -428,13 +542,13 @@ export function TaskWindow(props: TaskWindowProps): ReactNode {
                       icon={<IconRefreshOutlineRegular size={12} />}
                       disabled={busy}
                       onClick={() => void mutate(() => api.teamsTaskUpdate(rootId, {
-                        taskId: task.id, expectedRevision: task.revision, action: 'reopen',
-                      }))}
+                        taskId: taskView.id, expectedRevision: taskView.revision, action: 'reopen',
+                      }), { flip: optimisticOf('reopen', taskView) })}
                     >
                       {t('teamTaskReopen')}
                     </Button>
                   )
-                  : task.status === 'pending'
+                  : taskView.status === 'pending'
                     ? (
                       <Button
                         variant="primary"
@@ -443,11 +557,11 @@ export function TaskWindow(props: TaskWindowProps): ReactNode {
                         // Claiming is refused while a blocker is open
                         // (`TEAM_TASK_BLOCKED`); the Tag beside the subject
                         // already says why, so the button just says "not yet".
-                        disabled={busy || taskBlocked(task)}
-                        title={taskBlocked(task) ? t('teamTaskBlocked') : undefined}
+                        disabled={busy || taskBlocked(taskView)}
+                        title={taskBlocked(taskView) ? t('teamTaskBlocked') : undefined}
                         onClick={() => void mutate(() => api.teamsTaskUpdate(rootId, {
-                          taskId: task.id, expectedRevision: task.revision, action: 'claim',
-                        }))}
+                          taskId: taskView.id, expectedRevision: taskView.revision, action: 'claim',
+                        }), { flip: optimisticOf('claim', taskView) })}
                       >
                         {t('teamTaskClaim')}
                       </Button>
@@ -459,8 +573,8 @@ export function TaskWindow(props: TaskWindowProps): ReactNode {
                         icon={<IconCheckOutlineRegular size={12} />}
                         disabled={busy}
                         onClick={() => void mutate(() => api.teamsTaskUpdate(rootId, {
-                          taskId: task.id, expectedRevision: task.revision, action: 'complete',
-                        }))}
+                          taskId: taskView.id, expectedRevision: taskView.revision, action: 'complete',
+                        }), { flip: optimisticOf('complete', taskView) })}
                       >
                         {t('teamTaskComplete')}
                       </Button>
@@ -475,7 +589,7 @@ export function TaskWindow(props: TaskWindowProps): ReactNode {
                     if (!armedDelete) { setArmedDelete(true); return }
                     setArmedDelete(false)
                     void mutate(() => api.teamsTaskUpdate(rootId, {
-                      taskId: task.id, expectedRevision: task.revision, action: 'delete',
+                      taskId: taskView.id, expectedRevision: taskView.revision, action: 'delete',
                     }), { close: true })
                   }}
                 >
@@ -488,16 +602,16 @@ export function TaskWindow(props: TaskWindowProps): ReactNode {
     >
       <div className={css.taskBody}>
       <div className={css.taskHeadRow}>
-        {task !== undefined && <StateDot size={6} state={taskDotState(task)} />}
-        <span className={css.popTitle} title={task?.subject ?? subject}>
-          {task === undefined ? t('taskWindowCreate') : task.subject}
+        {taskView !== undefined && <StateDot size={6} state={taskDotState(taskView)} />}
+        <span className={css.popTitle} title={taskView?.subject ?? subject}>
+          {taskView === undefined ? t('taskWindowCreate') : taskView.subject}
         </span>
-        {task !== undefined && (
-          <Tag tone={taskTone(task)}>{taskStatusLabel(task)}</Tag>
+        {taskView !== undefined && (
+          <Tag tone={taskTone(taskView)}>{taskStatusLabel(taskView)}</Tag>
         )}
       </div>
 
-      {editing || task === undefined
+      {editing || taskView === undefined
         ? (
           <TaskEditBody
             subject={subject}
@@ -509,7 +623,7 @@ export function TaskWindow(props: TaskWindowProps): ReactNode {
         )
         : (
           <TaskViewBody
-            task={task}
+            task={taskView}
             teammates={teammates}
             busy={busy}
             ctx={ctx}
