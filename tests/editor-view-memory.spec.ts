@@ -67,7 +67,7 @@ describe('editor view memory (real localStorage)', () => {
     // No flush yet: the write count is still zero, the memory is current.
     expect(setItem).not.toHaveBeenCalled()
     expect(store.readEditorScroll(SCOPE, '/a.md')).toBe(30)
-    store.flush()
+    store.editorScrollStore.flush()
     expect(setItem).toHaveBeenCalledTimes(1)
     expect(JSON.parse(localStorage.getItem(SCROLL_KEY)!)).toEqual({ 's1::/a.md': 30 })
     setItem.mockRestore()
@@ -79,7 +79,7 @@ describe('editor view memory (real localStorage)', () => {
     for (let i = 0; i < store.EDITOR_VIEW_MEMORY_MAX + 3; i += 1) {
       store.writeEditorScroll(SCOPE, `/f${i}.md`, i)
     }
-    store.flush()
+    store.editorScrollStore.flush()
     const payload = JSON.parse(localStorage.getItem(SCROLL_KEY)!) as Record<string, number>
     expect(Object.keys(payload)).toHaveLength(store.EDITOR_VIEW_MEMORY_MAX)
     expect(payload['s1::/f0.md']).toBeUndefined()

@@ -101,9 +101,11 @@ interface ChangesMeta {
   /**
    * The git lens' collapsed directory rows (`s:`/`u:`-prefixed, see
    * GitLensProps.initialCollapsed): the fold state survives lens switches
-   * and reloads, like the lens choice and the path filter do.
+   * and reloads, like the lens choice and the path filter do. Readonly — the
+   * lens reports its set as a fresh readonly array and this meta never
+   * mutates one in place.
    */
-  gitCollapsed?: string[]
+  gitCollapsed?: readonly string[]
   /**
    * The git lens' path-filter INPUT buffer (the uncommitted half of the
    * filter UI): mid-typing text survives a lens switch or a reload. An empty
