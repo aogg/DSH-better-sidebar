@@ -52,7 +52,8 @@ describe('sidechat draft store (real localStorage)', () => {
     store.writeSidechatDraft('t2', 'draft')
     store.writeSidechatDraft('t2', '')
     expect(store.readSidechatDraft('t2')).toBe('')
-    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+    // The ENTRY leaves the bucket; an emptied bucket keeps an empty payload.
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')).toEqual({})
     // Clearing a thread that never had an entry is a no-op, not a crash.
     expect(() => store.writeSidechatDraft('ghost', '')).not.toThrow()
   })
@@ -69,12 +70,16 @@ describe('sidechat draft store (real localStorage)', () => {
     expect(payload.t4).toBeUndefined()
     expect(payload.t5).toBeDefined()
     // Re-writing a thread moves it to the END of the order (least-recently-
-    // typed eviction, not first-key eviction).
+    // typed eviction, not first-key eviction); at the cap nothing drops yet.
     store.writeSidechatDraft('t5', 'draft five again')
+    // One more write over the cap drops the LEAST recently typed thread (t6,
+    // not the re-touched t5, not the newest t55).
+    store.writeSidechatDraft(`t${store.SIDEDCHAT_DRAFTS_MAX + 5}`, 'newest')
     const after = JSON.parse(localStorage.getItem(STORAGE_KEY)!) as Record<string, string>
     expect(after.t5).toBe('draft five again')
     expect(after.t6).toBeUndefined()
-    expect(after[`t${store.SIDEDCHAT_DRAFTS_MAX + 4}`]).toBeDefined()
+    expect(after[`t${store.SIDEDCHAT_DRAFTS_MAX + 5}`]).toBe('newest')
+    expect(Object.keys(after)).toHaveLength(store.SIDEDCHAT_DRAFTS_MAX)
   })
 
   it('reads corrupt / non-object payloads as "no drafts" without throwing', async () => {

@@ -49,7 +49,8 @@ describe('git commit draft store (real localStorage)', () => {
     store.writeGitCommitDraft(KEY, 'feat: done')
     store.writeGitCommitDraft(KEY, '')
     expect(store.readGitCommitDrafts()[KEY]).toBeUndefined()
-    expect(localStorage.getItem(STORAGE_KEY)).toBeNull()
+    // The ENTRY leaves the bucket; an emptied bucket keeps an empty payload.
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')).toEqual({})
     expect(() => store.writeGitCommitDraft(KEY, '')).not.toThrow()
   })
 
