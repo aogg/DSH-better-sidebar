@@ -6,6 +6,9 @@
  * is the single implementation of that walk, seen-set guarded so cycles fail
  * soft (the walk just stops; nothing throws).
  *
+ * `sessionTreeOf` folds that same walk into the nested session tree the
+ * changes tab's scope popup renders — still pure over the feed snapshot.
+ *
  * subagent-detect.ts and subagent-jobs.ts re-export these for their
  * established import sites — the auto-activation triggers and the Subagent
  * page both consume them through the original module paths.
@@ -128,4 +131,101 @@ export function treeSessionIds(
     }
   }
   return ids
+}
+
+/** One node of the nested session tree (the changes tab's scope popup renders it). */
+export interface SessionTreeNode {
+  id: string
+  /** 会话显示标题（截断交给渲染层）。 */
+  title: string
+  running: boolean
+  children: SessionTreeNode[]
+}
+
+/**
+ * Whether `summary` belongs to the tree rooted at `rootId`: the root row
+ * itself, or — the exact membership test {@link treeSessionIds} applies — a
+ * session whose uninterrupted subagent-origin chain reaches a direct child of
+ * `rootId`. Side Chat threads are excluded exactly like
+ * {@link countSubagentDescendants} excludes them, and the seen-set inside
+ * {@link subagentOriginChain} keeps cycles fail soft.
+ */
+function belongsToSessionTree(
+  byId: SidebarSessionList['byId'],
+  rootId: string,
+  summary: SidebarSessionSummary,
+): boolean {
+  // The root row belongs to its own tree even though it is usually not a
+  // subagent — treeSessionIds' own unconditional-root rule.
+  if (summary.id === rootId) return true
+  if (summary.origin !== 'subagent' || isSideThreadSummary(summary)) return false
+  for (const node of subagentOriginChain(byId, summary)) {
+    if (node.parentId === rootId) return true
+  }
+  return false
+}
+
+/**
+ * The tree's children-order collation: the PINNED `'en'` base comparison (so
+ * case and accent variants tie and the order cannot follow the runtime's
+ * locale — the exact collation session-tree.ts pins its file rows with).
+ * Collation-equal titles return 0 — the CALLER breaks every tie by session
+ * id, which keeps the children order a total order over distinct ids
+ * (same-titled siblings included) no matter how the feed listed the rows.
+ */
+function compareTitles(left: string, right: string): number {
+  return left.localeCompare(right, 'en', { sensitivity: 'base' })
+}
+
+/**
+ * The nested session tree rooted at `rootId`: the root row plus every session
+ * whose uninterrupted subagent-origin chain reaches it — the SAME lineage
+ * semantics as {@link treeSessionIds} (via the one shared chain walk), folded
+ * into parent → children nodes a renderer can walk. Side Chat threads are
+ * excluded like {@link countSubagentDescendants} excludes them; cycles fail
+ * soft (the walk's seen-set just stops). Children are title-sorted under the
+ * pinned collation with an id tiebreak, so the shape never depends on the
+ * feed's own `Object.values` order. `undefined` when the root row is missing
+ * from the feed — the same defensive contract as {@link treeSessionIds} (a
+ * parent pointer naming a hydrating root does not pull the orphaned branch
+ * into a tree).
+ * @param byId - the sessions list feed snapshot.
+ * @param rootId - the tree's root session id.
+ * @returns the root node, or `undefined` without a root row.
+ */
+export function sessionTreeOf(
+  byId: SidebarSessionList['byId'],
+  rootId: string,
+): SessionTreeNode | undefined {
+  // 校验参数: only real feed rows anchor tree membership.
+  if (byId[rootId] === undefined) return undefined
+  // 准备数据: one membership pass over the feed (the chain walk runs inside),
+  // then the direct parent → children edges among the members.
+  const members = new Set<string>()
+  for (const summary of Object.values(byId)) {
+    if (belongsToSessionTree(byId, rootId, summary)) members.add(summary.id)
+  }
+  const childrenOf = new Map<string, string[]>()
+  for (const id of members) {
+    if (id === rootId) continue
+    const parentId = byId[id]?.parentId
+    // Unreachable by construction (a member's parent is always a member),
+    // kept as a guard so a bad edge can never fabricate a node.
+    if (parentId === undefined || !members.has(parentId)) continue
+    childrenOf.set(parentId, [...(childrenOf.get(parentId) ?? []), id])
+  }
+  // 核心逻辑→返回: materialize nodes depth-first; each level's children are
+  // title-sorted (id tiebreak) BEFORE the walk descends, so the result is
+  // stable whatever order the feed listed the rows in.
+  const nodeOf = (id: string): SessionTreeNode => {
+    const row = byId[id]!
+    const childIds = childrenOf.get(id) ?? []
+    childIds.sort((left, right) => {
+      const byTitle = compareTitles(byId[left]!.displayTitle, byId[right]!.displayTitle)
+      if (byTitle !== 0) return byTitle
+      return left < right ? -1 : 1
+    })
+    return { id, title: row.displayTitle, running: row.running === true, children: childIds.map(nodeOf) }
+  }
+  return nodeOf(rootId)
 }

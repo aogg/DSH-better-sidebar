@@ -13,6 +13,7 @@ import {
   jobStatusLabel,
   treeSessionIds,
 } from '../src/client/subagent-jobs.ts'
+import { sessionTreeOf } from '../src/client/subagent-lineage.ts'
 import type { SidebarSessionSummary, SidebarJobStatus, SidebarJobView } from '../src/context-types.ts'
 
 /** The translator stub: renders duration templates like the real locale copy. */
@@ -58,6 +59,85 @@ describe('treeSessionIds', () => {
     }
     expect(treeSessionIds(byId, 'root').size).toBe(1)
     expect(treeSessionIds(byId, undefined).size).toBe(0)
+  })
+})
+
+describe('sessionTreeOf (the nested session tree the changes scope popup renders)', () => {
+  it('builds the nested tree root → child → grand and keeps foreign sessions out', () => {
+    const byId = {
+      root: summary('root', { running: true }),
+      child: summary('child', { origin: 'subagent', parentId: 'root' }),
+      grand: summary('grand', { origin: 'subagent', parentId: 'child' }),
+      orphan: summary('orphan', { origin: 'subagent', parentId: 'gone' }),
+      other: summary('other', { origin: 'subagent', parentId: 'other-root' }),
+    }
+    const tree = sessionTreeOf(byId, 'root')
+    expect(tree?.id).toBe('root')
+    expect(tree?.title).toBe('title-root')
+    expect(tree?.running).toBe(true)
+    expect(tree?.children.map(node => node.id)).toEqual(['child'])
+    const grand = tree?.children[0]?.children[0]
+    expect(grand?.id).toBe('grand')
+    expect(grand?.running).toBe(false)
+    expect(grand?.children).toEqual([])
+  })
+
+  it('excludes Side Chat threads (they ride the origin but are not topology)', () => {
+    const byId = {
+      root: summary('root'),
+      child: summary('child', { origin: 'subagent', parentId: 'root' }),
+      side: summary('side', { origin: 'subagent', parentId: 'root', displayTitle: 'Side: scratch' }),
+      sideGrand: summary('sideGrand', { origin: 'subagent', parentId: 'side', displayTitle: 'Side: deeper' }),
+    }
+    const tree = sessionTreeOf(byId, 'root')
+    expect(tree?.children.map(node => node.id)).toEqual(['child'])
+  })
+
+  it('returns undefined when the root row is missing from the feed', () => {
+    const byId = {
+      child: summary('child', { origin: 'subagent', parentId: 'ghost' }),
+    }
+    // A parent pointer naming a hydrating root pulls nothing into a tree —
+    // the same defensive contract treeSessionIds applies.
+    expect(sessionTreeOf(byId, 'ghost')).toBeUndefined()
+  })
+
+  it('fails soft on a parent cycle: nothing throws and the cycle stays out', () => {
+    const byId = {
+      root: summary('root'),
+      a: summary('a', { origin: 'subagent', parentId: 'b' }),
+      b: summary('b', { origin: 'subagent', parentId: 'a' }),
+    }
+    expect(() => sessionTreeOf(byId, 'root')).not.toThrow()
+    expect(sessionTreeOf(byId, 'root')).toEqual({ id: 'root', title: 'title-root', running: false, children: [] })
+  })
+
+  it('orders children by the pinned title collation under any feed order', () => {
+    const kid = (id: string, title: string): SidebarSessionSummary =>
+      summary(id, { origin: 'subagent', parentId: 'root', displayTitle: title })
+    // The same five rows, fed in two different key orders.
+    const one = {
+      root: summary('root'),
+      z: kid('z', 'beta'),
+      A: kid('A', 'alpha'),
+      m: kid('m', 'alpha'),
+      x: kid('x', '_x'),
+    }
+    const two = {
+      x: kid('x', '_x'),
+      m: kid('m', 'alpha'),
+      A: kid('A', 'alpha'),
+      z: kid('z', 'beta'),
+      root: summary('root'),
+    }
+    const ids = (tree: ReturnType<typeof sessionTreeOf>): string[] => tree?.children.map(node => node.id) ?? []
+    // '_x' sorts before the letters, and the same-titled 'A'/'m' pair keeps a
+    // total order through the id tiebreak — so the shape is identical under
+    // any consistent collation and either feed order. (The repo's own
+    // collation pin in changes-ops.spec.ts likewise never asserts which of
+    // two case variants leads — that ordering is ICU territory, not the pin's.)
+    expect(ids(sessionTreeOf(one, 'root'))).toEqual(['x', 'A', 'm', 'z'])
+    expect(ids(sessionTreeOf(two, 'root'))).toEqual(['x', 'A', 'm', 'z'])
   })
 })
 

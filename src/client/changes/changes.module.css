@@ -641,6 +641,152 @@
 .opFlagError { color: var(--dsw-alias-state-error-primary); font-size: 10px; flex: none; }
 .opSize { color: var(--dsw-alias-label-tertiary); font-size: 10px; flex: none; font-family: var(--ds-font-family-code, monospace); }
 
+/* ── Session lens scope selector (the merged subtree window's src) ─────── */
+
+/* The collapsed control: one 28px button above the kind chips naming the
+   current range (`范围：<名> · <该范围操作数>`). The popup anchors to this
+   row, so it owns the positioning context. */
+.scopeRow { flex: none; position: relative; display: flex; padding: 6px 12px 0; }
+
+.scopeButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-12);
+  cursor: pointer;
+  text-align: left;
+}
+.scopeButton:hover { border-color: var(--dsw-alias-border-l1); background: var(--dsw-alias-interactive-bg-hover); }
+.scopeButton:focus-visible { outline: 2px solid var(--dsw-alias-interactive-bg-hover-accent); outline-offset: -1px; }
+.scopeButtonLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scopeButtonCount { flex: none; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* The popup: an absolutely positioned card anchored under the scope row —
+   layer fill, hairline border, card radius, the lv2 shadow — that scrolls
+   INSIDE when the tree outgrows one screenful. */
+.scopePopup {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 12px;
+  right: 12px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  max-height: min(480px, 70vh);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: var(--dsw-shadow-lv2);
+}
+
+/* One preset row: the long label left, its op count flush right; checked =
+   the shared active fill (the row list's own selected picture). */
+.scopePreset {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-12);
+  text-align: left;
+  cursor: pointer;
+}
+.scopePreset:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.scopePreset:focus-visible { outline: 2px solid var(--dsw-alias-interactive-bg-hover-accent); outline-offset: -1px; }
+.scopePreset[data-checked='true'] { background: var(--dsw-alias-interactive-bg-active); }
+.scopePresetLabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scopePresetCount { flex: none; color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxxs-11); font-variant-numeric: tabular-nums; }
+
+/* The pinned-session caption under the presets (`仅此会话：<标题>`). */
+.scopeCurrent { padding: 2px 8px 4px; color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxxs-11); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.scopeDivider { flex: none; height: 1px; margin: 4px 2px; background: var(--dsw-alias-border-l1); }
+
+.scopeTree { display: flex; flex-direction: column; }
+
+/* One session row of the popup's tree (the root included) — every session
+   stands on its own line with the node info strip: fold toggle, running
+   dot, title, the root's badge, the per-kind distribution, the latest
+   activity. Checked mirrors whichever preset currently covers the row. */
+.scopeNodeRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 6px;
+  border-radius: 4px;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-12);
+  cursor: pointer;
+}
+.scopeNodeRow:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.scopeNodeRow:focus-visible { outline: 2px solid var(--dsw-alias-interactive-bg-hover-accent); outline-offset: -1px; }
+.scopeNodeRow[data-checked='true'] { background: var(--dsw-alias-interactive-bg-active); }
+
+/* The fold toggle inside a tree row (a real button — the row itself is a
+   menu item, so the nesting stays legal); the shared `.chevron` spins it. */
+.scopeFold {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+  cursor: pointer;
+}
+.scopeFold:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.scopeFold:focus-visible { outline: 2px solid var(--dsw-alias-interactive-bg-hover-accent); outline-offset: -1px; }
+
+/* Running dot: business ink + a pulse while the session runs, quiet grey
+   otherwise. */
+.scopeDot { flex: none; width: 6px; height: 6px; border-radius: 999px; background: var(--dsw-alias-label-dimmed); }
+.scopeDot[data-running='true'] { background: var(--dsw-alias-state-business-primary); animation: dsw-scope-dot-pulse 1.2s var(--ds-ease-in-out) infinite; }
+@keyframes dsw-scope-dot-pulse {
+  50% { opacity: 0.4; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scopeDot[data-running='true'] { animation: none; }
+}
+
+.scopeTitle { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The root row's 「主会话」 badge: a quiet capsule, the `.countPill` family. */
+.scopeMainBadge { flex: none; padding: 0 5px; border-radius: 999px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font: var(--dsw-font-xxxs-strong-11); white-space: nowrap; }
+
+/* The per-kind distribution + latest activity: one right-aligned meta
+   cluster, tertiary ink, tabular figures. */
+.scopeStats { flex: none; display: inline-flex; gap: 5px; color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxxs-11); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.scopeTime { flex: none; color: var(--dsw-alias-label-tertiary); font: var(--dsw-font-xxxs-11); white-space: nowrap; }
+
+/* One nesting level of the popup tree: the git/session trees' own gutter. */
+.scopeTreeChildren { margin-left: 12px; border-left: 1px solid var(--dsw-alias-border-l1); }
+
+/* The short source badge on a mixed-source file's folded header and op rows
+   (wide scopes only): quiet capsule, hover title carries the full title. */
+.scopeSrcBadge { flex: none; max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 4px; border-radius: 3px; background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); font-size: 10px; }
+
 /* ── Round-commits lens (this round's git add trail, verified) ─────────── */
 
 .commits { flex: 1; min-height: 0; display: flex; flex-direction: column; }

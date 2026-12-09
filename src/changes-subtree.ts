@@ -14,6 +14,11 @@
  * sort below) the root's rows and, worse, make the client's `afterSeq` cursor
  * meaningless across sessions. Epoch-ms times are globally monotonic per log
  * and are what the client already sorts ops by, so time IS the merge cursor.
+ *
+ * Every merged row also carries `src` — the id of the session (part) it came
+ * from — so the client can attribute each row to its session. The single-log
+ * path never sets `src`: absence still means "the requested session itself",
+ * which keeps old hosts and childless roots on the unchanged contract.
  */
 import type { SidebarSessionEvent } from './context-types.ts'
 
@@ -108,6 +113,9 @@ const MERGED_EVENTS_CAP = 4000
 /**
  * Merge the subtree's tool events into one delivery window.
  *
+ * Every copied row is stamped `src: part.id` — the session it came from —
+ * so the client can attribute rows per session.
+ *
  * Every part's `tool/call`/`tool/result` rows are renumbered
  * `seq := event.time` (an event without a usable time keeps its original seq
  * — a local counter, so it may collide across sessions, but that is still a
@@ -140,6 +148,9 @@ export function mergeSubtreeEvents(
         event: {
           ...event,
           seq: typeof event.time === 'number' ? event.time : event.seq,
+          // Stamp the origin session so the client can attribute the row
+          // (absent on the single-log path = the requested session itself).
+          src: part.id,
         },
         originalSeq: event.seq,
       })

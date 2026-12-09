@@ -29,31 +29,78 @@ setupReactAct()
 
 const MAIN = 'C:/repo/main'
 
+/** One session-event row of the mocked `changesOps` answer (src optional:
+ *  the merged subtree window stamps it, the single-log path does not). */
+interface ScopeEvent {
+  type: string
+  seq: number
+  time: number
+  data: Record<string, unknown>
+  src?: string
+}
+
 /** One synthetic tool/call + tool/result pair (write of one file). */
-function writeEvents(seq: number, path: string): Array<{ type: string; seq: number; time: number; data: Record<string, unknown> }> {
+function writeEvents(seq: number, path: string): ScopeEvent[] {
   return [
     { type: 'tool/call', seq, time: seq, data: { name: 'write', callId: `w${seq}`, arguments: JSON.stringify({ file_path: path, content: 'body' }) } },
     { type: 'tool/result', seq: seq + 1, time: seq + 1, data: { message: { source: { kind: 'tool', callId: `w${seq}` }, content: [{ type: 'tool-result', content: [{ type: 'text', text: 'ok' }] }] } } },
   ]
 }
 
-/** One STABLE session-list snapshot: the tab resolves its ops watch set (the
- *  session tree) from the list through useSyncExternalStore, and a fresh
- *  object per getSnapshot call would loop React's snapshot check into an
- *  update-depth crash. The tree is empty — the session itself is the set. */
-const sessionsSnapshot = { byId: {} }
+/** One synthetic file-touching op of ANY kind (read/write/edit) with an
+ *  optional source stamp — the session-scope specs' fixture builder. */
+function fileEvents(seq: number, kind: 'read' | 'write' | 'edit', path: string, src?: string): ScopeEvent[] {
+  const callId = `${kind[0]}${seq}`
+  const args = kind === 'read'
+    ? { file_path: path }
+    : kind === 'write'
+      ? { file_path: path, content: 'body' }
+      : { file_path: path, old_string: 'old', new_string: 'new' }
+  const text = kind === 'read' ? 'file body' : 'ok'
+  const stamp = src === undefined ? {} : { src }
+  return [
+    { type: 'tool/call', seq, time: seq, ...stamp, data: { name: kind, callId, arguments: JSON.stringify(args) } },
+    { type: 'tool/result', seq: seq + 1, time: seq + 1, ...stamp, data: { message: { source: { kind: 'tool', callId }, content: [{ type: 'tool-result', content: [{ type: 'text', text }] }] } } },
+  ]
+}
 
-function fakeContext(): Context {
+/**
+ * One STABLE session-list snapshot per `byId` object: the tab resolves its
+ * ops watch set (the session tree) from the list through
+ * useSyncExternalStore, and a fresh object per getSnapshot call would loop
+ * React's snapshot check into an update-depth crash. The WeakMap keys the
+ * snapshot by the fixture object itself, so one fixture = one snapshot
+ * identity for its whole test.
+ */
+const snapshotCache = new WeakMap<object, { byId: Record<string, unknown> }>()
+
+/** The optional betterSidebar face patchMeta writes through (spy it to
+ *  observe the persisted meta patches). */
+interface BetterSidebarFake {
+  updateTab: (...args: unknown[]) => void
+}
+
+function fakeContext(byId: Record<string, unknown> = {}, betterSidebar?: BetterSidebarFake): Context {
+  let snapshot = snapshotCache.get(byId)
+  if (snapshot === undefined) {
+    snapshot = { byId }
+    snapshotCache.set(byId, snapshot)
+  }
   return {
-    get: () => undefined,
-    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => sessionsSnapshot } },
+    get: (key: string) => (key === 'betterSidebar' && betterSidebar !== undefined ? betterSidebar : undefined),
+    sessions: { list: { subscribe: () => () => {}, getSnapshot: () => snapshot } },
   } as unknown as Context
 }
 
-function mount(root: Root, tab: SidebarTab = { id: 'git', type: 'git', title: 'Changes' }): void {
+function mount(
+  root: Root,
+  tab: SidebarTab = { id: 'git', type: 'git', title: 'Changes' },
+  byId: Record<string, unknown> = {},
+  betterSidebar?: BetterSidebarFake,
+): void {
   act(() => {
     root.render(createElement(ChangesTab, {
-      ctx: fakeContext(),
+      ctx: fakeContext(byId, betterSidebar),
       store: createSidebarStore(),
       scope: { sessionId: 'session', cwd: MAIN },
       tab,
@@ -1013,6 +1060,367 @@ describe('ChangesTab tab-loading report', () => {
     } finally {
       act(() => { root.unmount() })
       container.remove()
+    }
+  })
+})
+
+/**
+ * The session lens' SCOPE selector (plan 2026-12-09 §3 #5-#6): the merged
+ * subtree window stamps every op with its source session (`FileOp.src`,
+ * absent = the tab's own session), and the lens filters those sources by the
+ * persisted `sessionScope` meta — three presets (all / root / descendants),
+ * one pinned session (`sid:${id}`) from the popup's session tree, and the
+ * feed-outside aggregate row. The fixtures below run ONE tree (root +
+ * child s1 + grandchild s2 in the feed, `u1` outside it) over five ops
+ * (root: 2 writes, s1: 1 edit, s2: 1 write, u1: 1 read) so every count and
+ * filter boundary is exercised by the same fold.
+ */
+describe('ChangesTab session scope', () => {
+  /** The feed rows: the root, a child, a grandchild (running). */
+  const SCOPE_TREE = {
+    session: { id: 'session', displayTitle: '主会话标题', cwd: MAIN },
+    s1: { id: 's1', displayTitle: '子会话壹', origin: 'subagent', parentId: 'session', running: true, updatedAt: 0 },
+    s2: { id: 's2', displayTitle: '孙会话贰', origin: 'subagent', parentId: 's1', running: false, updatedAt: 0 },
+  }
+  /** Five ops: root 2 writes, s1 1 edit, s2 1 write, feed-outside u1 1 read. */
+  const SCOPE_EVENTS: ScopeEvent[] = [
+    ...fileEvents(1, 'write', 'src/root-a.ts'),
+    ...fileEvents(3, 'write', 'src/root-b.ts'),
+    ...fileEvents(5, 'edit', 'src/child-c.ts', 's1'),
+    ...fileEvents(7, 'write', 'src/grand-d.ts', 's2'),
+    ...fileEvents(9, 'read', 'src/unknown-e.ts', 'u1'),
+  ]
+
+  interface MountOptions {
+    events?: ScopeEvent[]
+    byId?: Record<string, unknown>
+    tab?: SidebarTab
+    betterSidebar?: BetterSidebarFake
+  }
+
+  /** Mount the tab over a scope fixture, switch to the session lens, and
+   *  hand back the flushed container plus the unmount — the helper OWNS the
+   *  container/root pair (created attached here, cleaned up on failure too),
+   *  so the cases never juggle a detached render target. */
+  async function mountSessionLens(options: MountOptions = {}): Promise<{ container: HTMLElement; unmount: () => void }> {
+    mockGit([])
+    vi.spyOn(api, 'changesOps').mockResolvedValue({ events: options.events ?? SCOPE_EVENTS, lastSeq: 100 })
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root: Root = createRoot(container)
+    try {
+      mount(root, options.tab, options.byId, options.betterSidebar)
+      await flushEffects()
+      const sessionTab = lensTab(container, t('changesSessionLens'))
+      expect(sessionTab).toBeDefined()
+      await act(async () => { sessionTab!.click() })
+      await flushEffects()
+      return {
+        container,
+        unmount: (): void => {
+          act(() => { root.unmount() })
+          container.remove()
+        },
+      }
+    } catch (error) {
+      act(() => { root.unmount() })
+      container.remove()
+      throw error
+    }
+  }
+
+  /** Open the scope popup (the collapsed button) and flush. */
+  async function openScope(container: HTMLElement): Promise<void> {
+    const button = container.querySelector<HTMLButtonElement>('[data-scope-button]')
+    expect(button, 'the collapsed scope button').not.toBeNull()
+    await act(async () => { button!.click() })
+    await flushEffects()
+  }
+
+  /** Click one popup control (preset row or tree row) and flush. */
+  async function clickIn(container: HTMLElement, selector: string): Promise<void> {
+    const row = container.querySelector<HTMLElement>(selector)
+    expect(row, selector).not.toBeNull()
+    await act(async () => { (row as HTMLElement).click() })
+    await flushEffects()
+  }
+
+  /** The disclosed file paths, in rendered order. */
+  const headsOf = (container: HTMLElement): string[] =>
+    [...container.querySelectorAll<HTMLButtonElement>('button[data-file-head]')]
+      .map(head => head.getAttribute('data-file-head') ?? '')
+
+  it('filters the ops by the three presets (absent src = the main session)', async () => {
+    const view = await mountSessionLens({ byId: SCOPE_TREE })
+    const container = view.container
+    try {
+
+      // Root preset: the two unstamped writes (the single-log shape rides
+      // with the tab's own session) and nothing from any child.
+      await openScope(container)
+      await clickIn(container, '[data-scope-preset="root"]')
+      expect(headsOf(container)).toEqual(['src/root-a.ts', 'src/root-b.ts'])
+
+      // Descendants preset: every other source — the child, the grandchild
+      // AND the feed-outside u1 (its ops count toward the descendants scope).
+      await openScope(container)
+      await clickIn(container, '[data-scope-preset="descendants"]')
+      expect(headsOf(container)).toEqual(['src/child-c.ts', 'src/grand-d.ts', 'src/unknown-e.ts'])
+
+      // All preset: the whole tree again.
+      await openScope(container)
+      await clickIn(container, '[data-scope-preset="all"]')
+      expect(headsOf(container)).toEqual(['src/child-c.ts', 'src/grand-d.ts', 'src/root-a.ts', 'src/root-b.ts', 'src/unknown-e.ts'])
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('names the current range and its op count on the collapsed button', async () => {
+    const view = await mountSessionLens({ byId: SCOPE_TREE })
+    const container = view.container
+    try {
+      const button = container.querySelector<HTMLButtonElement>('[data-scope-button]')
+      expect(button?.getAttribute('data-scope-current')).toBe('all')
+      expect(button!.textContent ?? '').toMatch(new RegExp(`${t('changesScopeLabel')}：${t('changesScopeAll')}\\s*·\\s*5`))
+
+      // The name follows the picked preset; the count follows the scope.
+      await openScope(container)
+      await clickIn(container, '[data-scope-preset="root"]')
+      expect(button?.getAttribute('data-scope-current')).toBe('root')
+      expect(button!.textContent ?? '').toMatch(new RegExp(`${t('changesScopeRoot')}\\s*·\\s*2`))
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('renders the popup with presets, the tree and every node info strip', async () => {
+    const view = await mountSessionLens({ byId: SCOPE_TREE })
+    const container = view.container
+    try {
+      await openScope(container)
+
+      // The three preset rows, each with its op count.
+      const presets = [...container.querySelectorAll<HTMLElement>('[data-scope-preset]')]
+      expect(presets.map(preset => preset.getAttribute('data-scope-preset'))).toEqual(['all', 'root', 'descendants'])
+      expect(presets[0]!.textContent).toContain('5')
+      expect(presets[1]!.textContent).toContain('2')
+      expect(presets[2]!.textContent).toContain('3')
+
+      // The tree lists EVERY session on its own row, each carrying the info
+      // strip: the root row badged 主会话 with its write distribution; the
+      // running child with its dot; the settled grandchild without one.
+      const rootNode = container.querySelector<HTMLElement>('[data-scope-node="session"]')
+      expect(rootNode, 'the root row').not.toBeNull()
+      expect(rootNode!.textContent).toContain('主会话标题')
+      expect(rootNode!.textContent).toContain(t('changesScopeMainBadge'))
+      expect(rootNode!.querySelector('[data-stat-kind="write"]')?.textContent).toContain('2')
+      expect(rootNode!.querySelector('[data-stat-kind="edit"]')).toBeNull()
+      const childNode = container.querySelector<HTMLElement>('[data-scope-node="s1"]')
+      expect(childNode?.textContent).toContain('子会话壹')
+      expect(childNode!.querySelector('[data-stat-kind="edit"]')?.textContent).toContain('1')
+      expect(childNode!.querySelector('[data-running="true"]')).not.toBeNull()
+      const grandNode = container.querySelector<HTMLElement>('[data-scope-node="s2"]')
+      expect(grandNode!.querySelector('[data-stat-kind="write"]')?.textContent).toContain('1')
+      expect(grandNode!.querySelector('[data-running="true"]')).toBeNull()
+
+      // The feed-outside aggregate row: its own line, naming the count of
+      // unlisted sources and their op distribution.
+      const unknownRow = container.querySelector<HTMLElement>('[data-scope-unknown]')
+      expect(unknownRow, 'the unknown aggregate row').not.toBeNull()
+      expect(unknownRow!.textContent).toContain(t('changesScopeUnknown'))
+      expect(unknownRow!.textContent).toContain('1')
+      expect(unknownRow!.querySelector('[data-stat-kind="read"]')?.textContent).toContain('1')
+
+      // Every info strip carries the relative-time rung (the op-derived
+      // latest activity).
+      for (const row of container.querySelectorAll('[data-scope-node]')) {
+        expect(row.querySelector('[data-scope-time]')).not.toBeNull()
+      }
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('pins one session from a tree row (the sid: scope)', async () => {
+    const view = await mountSessionLens({ byId: SCOPE_TREE })
+    const container = view.container
+    try {
+      await openScope(container)
+      await clickIn(container, '[data-scope-node="s1"]')
+
+      // The popup closes and the lens shows ONLY that session's ops; the
+      // button names the pinned session's own title.
+      expect(container.querySelector('[data-scope-popup]')).toBeNull()
+      expect(headsOf(container)).toEqual(['src/child-c.ts'])
+      const button = container.querySelector<HTMLButtonElement>('[data-scope-button]')
+      expect(button?.getAttribute('data-scope-current')).toBe('sid:s1')
+      expect(button!.textContent).toContain('子会话壹')
+      expect(button!.textContent).toMatch(/·\s*1/)
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('highlights the tree rows the chosen preset covers', async () => {
+    const view = await mountSessionLens({ byId: SCOPE_TREE })
+    const container = view.container
+    try {
+
+      // Root: only the root row mirrors the selection.
+      await openScope(container)
+      await clickIn(container, '[data-scope-preset="root"]')
+      await openScope(container)
+      expect(container.querySelector('[data-scope-node="session"]')?.getAttribute('data-checked')).toBe('true')
+      expect(container.querySelector('[data-scope-node="s1"]')?.getAttribute('data-checked')).toBeNull()
+      expect(container.querySelector('[data-scope-node="s2"]')?.getAttribute('data-checked')).toBeNull()
+      expect(container.querySelector('[data-scope-unknown]')?.getAttribute('data-checked')).toBeNull()
+
+      // Descendants: every non-root row lights up — the grandchild and the
+      // feed-outside aggregate included.
+      await clickIn(container, '[data-scope-preset="descendants"]')
+      await openScope(container)
+      expect(container.querySelector('[data-scope-node="session"]')?.getAttribute('data-checked')).toBeNull()
+      expect(container.querySelector('[data-scope-node="s1"]')?.getAttribute('data-checked')).toBe('true')
+      expect(container.querySelector('[data-scope-node="s2"]')?.getAttribute('data-checked')).toBe('true')
+      expect(container.querySelector('[data-scope-unknown]')?.getAttribute('data-checked')).toBe('true')
+
+      // A pinned session: exactly that row.
+      await clickIn(container, '[data-scope-node="s2"]')
+      await openScope(container)
+      expect(container.querySelector('[data-scope-node="s2"]')?.getAttribute('data-checked')).toBe('true')
+      expect(container.querySelector('[data-scope-node="s1"]')?.getAttribute('data-checked')).toBeNull()
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('persists the scope round-trip (patchMeta write + remount restore)', async () => {
+    const updateTab = vi.fn()
+    // Restore half: a persisted 'root' scope filters from the first render.
+    const view = await mountSessionLens({
+      byId: SCOPE_TREE,
+      betterSidebar: { updateTab },
+      tab: { id: 'git', type: 'git', title: 'Changes', meta: { sessionScope: 'root' } },
+    })
+    const container = view.container
+    try {
+      expect(headsOf(container)).toEqual(['src/root-a.ts', 'src/root-b.ts'])
+
+      // Write half: picking the descendants preset patches the tab meta.
+      await openScope(container)
+      await clickIn(container, '[data-scope-preset="descendants"]')
+      expect(updateTab).toHaveBeenCalled()
+      const lastCall = updateTab.mock.calls[updateTab.mock.calls.length - 1] as unknown[]
+      const patch = (lastCall?.[1] ?? {}) as { meta?: { sessionScope?: string } }
+      expect(patch.meta?.sessionScope).toBe('descendants')
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('badges mixed-source files under wide scopes only', async () => {
+    const events: ScopeEvent[] = [
+      ...fileEvents(1, 'write', 'src/shared.ts'),
+      ...fileEvents(3, 'edit', 'src/shared.ts', 's1'),
+      ...fileEvents(5, 'write', 'src/solo.ts', 's2'),
+    ]
+    const view = await mountSessionLens({ events, byId: SCOPE_TREE })
+    const container = view.container
+    try {
+
+      // All scope: shared.ts is touched by TWO sessions — its folded header
+      // carries one short badge per source; the single-source file none.
+      const sharedHead = container.querySelector<HTMLElement>('button[data-file-head="src/shared.ts"]')
+      expect(sharedHead?.querySelectorAll('[data-src-badge]')).toHaveLength(2)
+      expect(sharedHead!.textContent).toContain('主会话标题')
+      expect(sharedHead!.textContent).toContain('子会话壹')
+      const soloHead = container.querySelector<HTMLElement>('button[data-file-head="src/solo.ts"]')
+      expect(soloHead?.querySelectorAll('[data-src-badge]')).toHaveLength(0)
+
+      // Disclosing the history: each op row names its own source.
+      await expandFileGroup(container, 'src/shared.ts')
+      const opRows = [...container.querySelectorAll<HTMLButtonElement>('button[data-op-kind]')]
+      expect(opRows).toHaveLength(2)
+      for (const row of opRows) expect(row.querySelectorAll('[data-src-badge]')).toHaveLength(1)
+
+      // A single-session scope drops every badge (the pinned session's ops
+      // all share one source; the mixed file is not even in scope).
+      await openScope(container)
+      await clickIn(container, '[data-scope-node="s2"]')
+      const s2SoloHead = container.querySelector<HTMLElement>('button[data-file-head="src/solo.ts"]')
+      expect(s2SoloHead, 'solo.ts stays in the s2 scope').not.toBeNull()
+      expect(s2SoloHead!.querySelectorAll('[data-src-badge]')).toHaveLength(0)
+      expect(container.querySelector('button[data-file-head="src/shared.ts"]')).toBeNull()
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('shows the descendants empty state when no sub-session op exists', async () => {
+    // The old-host / single-log shape: every op unstamped → the descendants
+    // preset has nothing to show and says so, without an error.
+    const view = await mountSessionLens({ events: fileEvents(1, 'write', 'src/a.ts'), byId: SCOPE_TREE })
+    const container = view.container
+    try {
+      await openScope(container)
+      await clickIn(container, '[data-scope-preset="descendants"]')
+      const empties = [...container.querySelectorAll<HTMLElement>('[data-kind="empty"]')].map(node => node.textContent)
+      expect(empties).toEqual([t('changesScopeDescendantsEmpty')])
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('defaults to the whole tree (no meta = today\'s behavior)', async () => {
+    const updateTab = vi.fn()
+    const view = await mountSessionLens({ byId: SCOPE_TREE, betterSidebar: { updateTab } })
+    const container = view.container
+    try {
+
+      // Every op of the tree is visible and the chips count the full window.
+      expect(headsOf(container)).toEqual(['src/child-c.ts', 'src/grand-d.ts', 'src/root-a.ts', 'src/root-b.ts', 'src/unknown-e.ts'])
+      const allChip = [...container.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')]
+        .find(chip => (chip.textContent ?? '').includes(t('changesFilterAll')))
+      expect(allChip!.textContent ?? '').toMatch(/5/)
+
+      // No scope patch rides a default mount (the git lens' own worktree
+      // bookkeeping still writes meta — only a sessionScope write is ours).
+      const scopePatches = updateTab.mock.calls.filter((call) => {
+        const patch = (call[1] ?? {}) as { meta?: { sessionScope?: unknown } }
+        return patch.meta !== undefined && 'sessionScope' in patch.meta
+      })
+      expect(scopePatches).toEqual([])
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('closes the popup on Escape and on a press outside it', async () => {
+    const view = await mountSessionLens({ byId: SCOPE_TREE })
+    const container = view.container
+    try {
+      await openScope(container)
+      expect(container.querySelector('[data-scope-popup]')).not.toBeNull()
+
+      // Escape closes without changing the scope.
+      await act(async () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+        await Promise.resolve()
+      })
+      expect(container.querySelector('[data-scope-popup]')).toBeNull()
+      expect(container.querySelector('[data-scope-button]')?.getAttribute('data-scope-current')).toBe('all')
+
+      // An outside pointerdown closes; a press on the scope button itself
+      // must not (it toggles through its own click instead).
+      await openScope(container)
+      await act(async () => {
+        document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+        await Promise.resolve()
+      })
+      expect(container.querySelector('[data-scope-popup]')).toBeNull()
+    } finally {
+      view.unmount()
     }
   })
 })

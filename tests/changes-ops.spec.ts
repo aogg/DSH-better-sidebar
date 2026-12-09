@@ -12,12 +12,13 @@
  * mounted-API harness pattern (apply() + one POST through the registered
  * /sidebar/api route), narrowed to the faces changes.ops touches.
  */
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { createToolResultMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { extractFileOps, groupByFile, knownContentBefore, parseReadContent, parseReadLines } from '../src/client/changes/ops.ts'
 import { buildChangeTree, type ChangeNode } from '../src/client/changes/change-tree.ts'
 import { collectSubtreeIds, mergeSubtreeEvents } from '../src/changes-subtree.ts'
 import type { StoredSessionHeaderLike, SubtreeEventPart } from '../src/changes-subtree.ts'
+import { clearChangesThrottle } from '../src/changes-throttle.ts'
 import { apply } from '../src/index.ts'
 import { diffLines, buildDiffSegments, coalesceInline, diffInline } from '../src/client/diff/rows.ts'
 import { langOfPath, scanLine } from '../src/client/diff/highlight.ts'
@@ -173,6 +174,43 @@ describe('extractFileOps', () => {
     ])
     expect([...groupByFile(ops).keys()]).toEqual(['b.ts', 'a.ts'])
     expect(knownContentBefore(ops, 'a.ts', ops.find(op => op.callId === 'w2')!)).toBe('first')
+  })
+
+  it('stamps the merged subtree src onto the op and the settlement keeps it alive', () => {
+    // The merged changes.ops window carries src = the owning part's id on
+    // every row (both rows of the pair here come from session 'child').
+    const ops = extractFileOps([
+      { ...call(1, 'read', 'r1', { file_path: 'a.ts' }), src: 'child' },
+      { ...result(2, 'r1', '<path>a.ts</path>\n<type>file</type>\n<content>\n1: hello\n\n(End of file - total 1 lines)\n</content>'), src: 'child' },
+    ])
+    expect(ops).toHaveLength(1)
+    // The call row's src rides the seed op...
+    expect(ops[0]!.src).toBe('child')
+    // ...and the result settlement ({ ...op, ...patch }) cannot strip it.
+    expect(ops[0]!.running).toBe(false)
+    expect(ops[0]!.read).toContain('1: hello')
+    expect(ops[0]!.src).toBe('child')
+  })
+
+  it('folds src-less legacy events (single-log / old host) into ops without src', () => {
+    const ops = extractFileOps([
+      call(1, 'write', 'w1', { file_path: 'a.ts', content: 'body' }),
+      result(2, 'w1', 'ok'),
+      // A blank src is as unusable as an absent one.
+      { ...call(3, 'read', 'r1', { file_path: 'b.ts' }), src: '' },
+    ])
+    // The compat lock: the folded write keeps the exact legacy shape — no src
+    // key at all (toStrictEqual would flag a `src: undefined` carry-over).
+    expect(ops.find(op => op.callId === 'w1')).toStrictEqual({
+      callId: 'w1',
+      kind: 'write',
+      path: 'a.ts',
+      time: 1,
+      running: false,
+      isError: false,
+      content: 'body',
+    })
+    expect(ops.find(op => op.callId === 'r1')?.src).toBeUndefined()
   })
 })
 
@@ -484,9 +522,55 @@ describe('mergeSubtreeEvents (the merged subtree window)', () => {
     expect(mergeSubtreeEvents([part('s', true, [result(1, 'w', 'ok', false, 200)])], undefined))
       .toEqual({ events: [expect.objectContaining({ seq: 200 })], lastSeq: 200, merged: true })
   })
+
+  it('stamps every merged row with src = its part id (single part and across parts)', () => {
+    // A single part (just the requested root): its rows still carry src.
+    const single = mergeSubtreeEvents(
+      [part('root', true, [
+        call(0, 'write', 'w', { file_path: 'a.ts' }, 1000),
+        result(1, 'w', 'ok', false, 2000),
+      ])],
+      undefined,
+    )
+    expect(single.events.map(event => event.src)).toEqual(['root', 'root'])
+
+    // Several parts: every row keeps its OWN session's id, whatever the
+    // part listing order or the time interleaving across sessions.
+    const multi = mergeSubtreeEvents([
+      part('root', true, [call(1, 'write', 'root-w', { file_path: 'a.ts' }, 1000)]),
+      part('child', false, [
+        call(0, 'write', 'child-w', { file_path: 'b.ts' }, 2000),
+        result(1, 'child-w', 'ok', false, 3000),
+      ]),
+    ], undefined)
+    expect(multi.events.map(event => [event.src, windowCallId(event)])).toEqual([
+      ['root', 'root-w'], ['child', 'child-w'], ['child', 'child-w'],
+    ])
+  })
+
+  it('keeps lastSeq untouched by the src stamp (newest renumbered seq / echoed cursor)', () => {
+    // With src stamped on every row, lastSeq is still the newest renumbered
+    // seq across ALL parts — not any single part's row.
+    const merged = mergeSubtreeEvents([
+      part('root', true, [call(1, 'write', 'root-w', { file_path: 'a.ts' }, 1000)]),
+      part('child', false, [call(0, 'write', 'child-w', { file_path: 'b.ts' }, 2000)]),
+    ], undefined)
+    expect(merged.lastSeq).toBe(2000)
+    // Every row filtered out by the cursor: lastSeq is still the echoed
+    // cursor — the stamp rides along and cannot move it.
+    expect(mergeSubtreeEvents([
+      part('root', true, [call(1, 'write', 'w', { file_path: 'a.ts' }, 100)]),
+      part('child', false, [call(0, 'write', 'w2', { file_path: 'b.ts' }, 200)]),
+    ], 5000)).toEqual({ events: [], lastSeq: 5000, merged: true })
+  })
 })
 
 describe('changes.ops route (subtree merge over the mounted API)', () => {
+  // The changes.ops throttle remembers its last answer per (session, cursor)
+  // at MODULE level, and every test here asks the SAME ('root', absent
+  // cursor) question against a fresh fake context — without this reset one
+  // test's computed answer is served verbatim to the following test.
+  beforeEach(() => { clearChangesThrottle() })
   /** Explicit epoch-ms constants: the merged window's cursor is event time. */
   const T0 = 1_700_000_000_000
   /** A cursor beyond the route's 1e12 "time scale" mark. */
@@ -508,8 +592,14 @@ describe('changes.ops route (subtree merge over the mounted API)', () => {
   function mountChangesApi(options: MountOptions = {}): SidebarWebRoute {
     const routes: SidebarWebRoute[] = []
     const live = options.live ?? {}
+    // `options.list` 的收窄跨不进 async 闭包（TS2722）：先落成局部量再进闭包，行为不变。
+    const list = options.list
     const persistence = {
-      ...(options.list === undefined ? {} : { list: options.list }),
+      // The host's `list()` returns a promise (listSessionHeadersCached
+      // chains .then on it), so the fake must wrap the plain function too —
+      // a bare array here throws synchronously and the route silently
+      // degrades to the single-log branch.
+      ...(list === undefined ? {} : { list: async () => list() }),
       open: async (id: string, _access: string) => {
         if (options.brokenOpen?.includes(id)) throw new Error(`stored log unreadable: ${id}`)
         const events = options.stored?.[id]
@@ -591,6 +681,9 @@ describe('changes.ops route (subtree merge over the mounted API)', () => {
     const reply = await invokeOps(route, { sessionId: 'root', afterSeq: 3 })
     expect(reply.ok).toBe(true)
     expect(reply.value).toEqual({ events: [log[3], log[4]], lastSeq: 5 })
+    // Single-log wire rows carry no src: absence = the requested session
+    // itself (the merged window's source mark never reaches this path).
+    expect(reply.value?.events.every(event => event.src === undefined)).toBe(true)
     // An exhausted log answers lastSeq = the echoed cursor (the old contract).
     await expect(invokeOps(route, { sessionId: 'root', afterSeq: 5 }))
       .resolves.toEqual({ ok: true, value: { events: [], lastSeq: 5 } })
@@ -620,6 +713,8 @@ describe('changes.ops route (subtree merge over the mounted API)', () => {
     expect(reply.value?.events.map(event => [event.seq, callIdOf(event)])).toEqual([
       [T0, 'root-w'], [T0 + 1, 'root-w'], [T0 + 10, 'child-w'], [T0 + 11, 'child-w'],
     ])
+    // Each merged wire row names its source session (src = the part's id).
+    expect(reply.value?.events.map(event => event.src)).toEqual(['root', 'root', 'child', 'child'])
     expect(reply.value?.lastSeq).toBe(T0 + 11)
     // The renumber COPIED, never mutated, the live log's own rows.
     expect(rootLog.map(event => event.seq)).toEqual([1, 2])

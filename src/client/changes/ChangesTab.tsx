@@ -34,13 +34,13 @@ import type { TabComponentProps } from '../service.ts'
 import { t } from '../locales.ts'
 import { api } from '../api.ts'
 import { useSessionOps } from '../ops-push.ts'
-import { treeSessionIds } from '../subagent-lineage.ts'
+import { sessionTreeOf, treeSessionIds } from '../subagent-lineage.ts'
 import { clearTabLoading, setTabLoading } from '../tab-loading.ts'
 import { setOpCount } from './op-counts.ts'
 import type { SidebarDiffRef } from '../state.ts'
 import { IconButton, Notice } from '../ui/index.ts'
 import { GitLens } from './GitLens.tsx'
-import { SessionLens } from './SessionLens.tsx'
+import { SessionLens, type SessionScope } from './SessionLens.tsx'
 import { DiffPane, clampPaneHeight, diffTabOf, type ChangesPreview } from './DiffPane.tsx'
 import { extractFileOps, knownContentBefore, type FileOp } from './ops.ts'
 import { extractGitAdds, type GitAddRecord } from './round-commits.ts'
@@ -119,6 +119,14 @@ interface ChangesMeta {
    * path that no longer exists falls back to the inventory's own choice.
    */
   gitWorktree?: string
+  /**
+   * The session lens' scope over the merged subtree window: 'all' (the
+   * whole tree — the default and today's behavior), 'root' (the tab's own
+   * session), 'descendants', or one pinned session (`sid:${id}`). Persisted
+   * so the scope survives lens switches and reloads, like every other meta
+   * field; an invalid value rides the lens' 'all' fallback.
+   */
+  sessionScope?: SessionScope
 }
 
 /**
@@ -311,6 +319,17 @@ export function ChangesTab({ ctx, store, scope, tab, visible, onOpenFile, onOpen
   )
   const watchIds = useMemo(
     () => [...new Set([scope.sessionId, ...treeSessionIds(sessionList.byId, scope.sessionId)])],
+    [sessionList, scope.sessionId],
+  )
+  /**
+   * The nested session tree the session lens' scope popup renders (root plus
+   * every feed-listed descendant; Side threads excluded, feed order pinned).
+   * `null` while the feed has no row for the session — the popup then shows
+   * the presets and the unknown aggregate only, and the scope filtering
+   * itself (keyed on the `src` strings) is unaffected.
+   */
+  const sessionTree = useMemo(
+    () => sessionTreeOf(sessionList.byId, scope.sessionId) ?? null,
     [sessionList, scope.sessionId],
   )
   // WS-driven invalidation (see ../ops-push.ts): an `ops` frame of the session
@@ -543,6 +562,10 @@ export function ChangesTab({ ctx, store, scope, tab, visible, onOpenFile, onOpen
                 loadError={opsError && ops.length === 0}
                 onPreview={previewOp}
                 selectedCallId={selection !== null && selection.kind === 'op' ? selection.callId : null}
+                sessionId={scope.sessionId}
+                sessionTree={sessionTree}
+                initialScope={meta.sessionScope}
+                onScopeChange={(next) => { patchMeta({ sessionScope: next }) }}
               />
             )}
       {previewTarget !== null && (

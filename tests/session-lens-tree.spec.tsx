@@ -16,9 +16,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createElement, createRef, type Ref } from 'react'
 import { act } from 'react-dom/test-utils'
-import { SessionLens } from '../src/client/changes/SessionLens.tsx'
+import { SessionLens, scopeOf } from '../src/client/changes/SessionLens.tsx'
 import type { LensControl } from '../src/client/changes/lens-control.ts'
 import type { FileOp, FileOpKind } from '../src/client/changes/ops.ts'
+import type { SessionTreeNode } from '../src/client/subagent-lineage.ts'
 import { t } from '../src/client/locales.ts'
 import { renderRoot, setupReactAct, type RenderedRoot } from './test-utils.ts'
 
@@ -302,6 +303,162 @@ describe('SessionLens directory tree', () => {
       expect(dirRow(view.container, 'src')!.getAttribute('aria-expanded')).toBe('true')
       expect(dirRow(view.container, 'docs')!.getAttribute('aria-expanded')).toBe('true')
       expect(fileHead(view.container, 'src/a.ts')!.getAttribute('aria-expanded')).toBe('false')
+    } finally {
+      view.unmount()
+    }
+  })
+})
+
+/**
+ * The scope selector layer (plan 2026-12-09 §2.4), rendered directly: the
+ * scope presets filter the ops by their `src` stamp (absent = the lens'
+ * own session), an invalid persisted value rides 'all', and the popup's
+ * session tree pins one session (`sid:`) or aggregates the feed-outside
+ * sources — the synthetic 'unknown' scope persisting as its nearest preset
+ * ('descendants'). The tab-level round trip (meta persistence, patchMeta)
+ * lives in changes-tab.spec.tsx; this spec pins the lens' own behavior.
+ */
+describe('SessionLens scope selector', () => {
+  /** One settled op with an optional source stamp. */
+  function opSrc(kind: FileOpKind, path: string, src?: string): FileOp {
+    return src === undefined ? op(kind, path) : { ...op(kind, path), src }
+  }
+
+  /** Two-level tree: the root plus two children, the first running. */
+  const TREE: SessionTreeNode = {
+    id: 'root-session',
+    title: '主会话',
+    running: false,
+    children: [
+      { id: 'child-a', title: '子会话A', running: true, children: [] },
+      { id: 'child-b', title: '子会话B', running: false, children: [] },
+    ],
+  }
+
+  /** One op per source: root (unstamped), child-a (stamped), child-b, ghost. */
+  const OPS = [
+    opSrc('write', 'src/root.ts'),
+    opSrc('edit', 'src/a.ts', 'child-a'),
+    opSrc('write', 'src/b.ts', 'child-b'),
+    opSrc('read', 'src/ghost.ts', 'ghost'),
+  ]
+
+  /** Render the lens with the scope fixtures and the change spy. */
+  function renderScopeLens(ops: readonly FileOp[], extra: {
+    sessionTree?: SessionTreeNode | null
+    initialScope?: unknown
+  } = {}): RenderedRoot & { onScopeChange: ReturnType<typeof vi.fn> } {
+    const onScopeChange = vi.fn()
+    const view = renderRoot(createElement(SessionLens, {
+      ops,
+      loadError: false,
+      onPreview: () => {},
+      selectedCallId: null,
+      sessionId: 'root-session',
+      sessionTree: extra.sessionTree ?? null,
+      initialScope: extra.initialScope,
+      onScopeChange,
+    }))
+    return { ...view, onScopeChange }
+  }
+
+  const openScope = (container: HTMLElement): void => {
+    const button = container.querySelector<HTMLElement>('[data-scope-button]')
+    expect(button, 'the collapsed scope button').not.toBeNull()
+    act(() => { button!.click() })
+  }
+
+  it('filters the ops per preset, absent src counting as the lens\' own session', () => {
+    // Root: only the unstamped op; the stamped children drop out.
+    const rootView = renderScopeLens(OPS, { sessionTree: TREE, initialScope: 'root' })
+    try {
+      expect(fileHead(rootView.container, 'src/root.ts')).not.toBeNull()
+      expect(fileHead(rootView.container, 'src/a.ts')).toBeNull()
+      expect(fileHead(rootView.container, 'src/b.ts')).toBeNull()
+      expect(fileHead(rootView.container, 'src/ghost.ts')).toBeNull()
+      expect(rootView.container.querySelector('[data-scope-button]')?.getAttribute('data-scope-current')).toBe('root')
+    } finally {
+      rootView.unmount()
+    }
+
+    // Descendants: every stamped op — the feed-outside ghost included.
+    const descendantsView = renderScopeLens(OPS, { sessionTree: TREE, initialScope: 'descendants' })
+    try {
+      expect(fileHead(descendantsView.container, 'src/root.ts')).toBeNull()
+      expect(fileHead(descendantsView.container, 'src/a.ts')).not.toBeNull()
+      expect(fileHead(descendantsView.container, 'src/b.ts')).not.toBeNull()
+      expect(fileHead(descendantsView.container, 'src/ghost.ts')).not.toBeNull()
+    } finally {
+      descendantsView.unmount()
+    }
+  })
+
+  it('rides \'all\' for an invalid persisted scope (the fallback contract)', () => {
+    const view = renderScopeLens(OPS, { sessionTree: TREE, initialScope: 'garbage' })
+    try {
+      expect(scopeOf('garbage')).toBe('all')
+      for (const path of ['src/root.ts', 'src/a.ts', 'src/b.ts', 'src/ghost.ts']) {
+        expect(fileHead(view.container, path)).not.toBeNull()
+      }
+      expect(view.container.querySelector('[data-scope-button]')?.getAttribute('data-scope-current')).toBe('all')
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('pins one session from the popup tree and reports the sid: scope', () => {
+    const view = renderScopeLens(OPS, { sessionTree: TREE })
+    try {
+      openScope(view.container)
+      // The tree lists the root and BOTH children as their own rows, the
+      // running child with its dot.
+      for (const id of ['root-session', 'child-a', 'child-b']) {
+        expect(view.container.querySelector(`[data-scope-node="${id}"]`)).not.toBeNull()
+      }
+      expect(view.container.querySelector('[data-scope-node="child-a"] [data-running="true"]')).not.toBeNull()
+      // The root row carries the main badge.
+      expect(view.container.querySelector('[data-scope-node="root-session"]')?.textContent)
+        .toContain(t('changesScopeMainBadge'))
+
+      // Pinning child-a filters to its op and reports the sid: scope.
+      act(() => { view.container.querySelector<HTMLElement>('[data-scope-node="child-a"]')!.click() })
+      expect(view.onScopeChange).toHaveBeenCalledWith('sid:child-a')
+      expect(view.container.querySelector('[data-scope-popup]')).toBeNull()
+      expect(fileHead(view.container, 'src/a.ts')).not.toBeNull()
+      expect(fileHead(view.container, 'src/root.ts')).toBeNull()
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('aggregates the feed-outside sources into one row persisting as descendants', () => {
+    const view = renderScopeLens(OPS, { sessionTree: TREE })
+    try {
+      openScope(view.container)
+      const unknownRow = view.container.querySelector<HTMLElement>('[data-scope-unknown]')
+      expect(unknownRow, 'the unknown aggregate row').not.toBeNull()
+      expect(unknownRow!.textContent).toContain(t('changesScopeUnknown'))
+      expect(unknownRow!.textContent).toContain('1')
+
+      // The synthetic scope keeps only the ghost's op; it persists as the
+      // nearest preset ('descendants' — unknown sources ARE descendants).
+      act(() => { unknownRow!.click() })
+      expect(view.onScopeChange).toHaveBeenCalledWith('descendants')
+      expect(fileHead(view.container, 'src/ghost.ts')).not.toBeNull()
+      expect(fileHead(view.container, 'src/root.ts')).toBeNull()
+    } finally {
+      view.unmount()
+    }
+  })
+
+  it('counts the kind chips over the already-scoped ops', () => {
+    const view = renderScopeLens(OPS, { sessionTree: TREE, initialScope: 'root' })
+    try {
+      // Root scope holds exactly one op (the unstamped write) — the merged
+      // mutate chip counts 1, not the window's whole 2 mutations.
+      const mutate = chip(view.container, t('changesFilterMutate'))!
+      expect(mutate.textContent).toMatch(/1/)
+      expect(view.container.querySelector('[data-scope-button]')?.textContent).toMatch(/1/)
     } finally {
       view.unmount()
     }

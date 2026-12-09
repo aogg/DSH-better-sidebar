@@ -15,6 +15,13 @@ export type FileOpKind = 'read' | 'write' | 'edit'
 export interface FileOp {
   /** Stable identity: the originating tool-call id. */
   readonly callId: string
+  /**
+   * The session id that initiated this file tool call — the merged subtree
+   * window stamps every event with its owning part's id, and the fold passes
+   * it through. Absent = the requested session itself (the single-log path
+   * and old hosts never carry it).
+   */
+  readonly src?: string
   readonly kind: FileOpKind
   /** Workspace-relative or absolute path exactly as the model spelled it. */
   readonly path: string
@@ -147,7 +154,19 @@ export function extractFileOps(events: readonly SidebarSessionEvent[]): FileOp[]
       const args = parseArgs(typeof data.arguments === 'string' ? data.arguments : '')
       const path = pathOf(args)
       if (path === undefined) continue
-      const base: FileOp = { callId: data.callId, kind, path, time: event.time, running: true, isError: false }
+      const base: FileOp = {
+        callId: data.callId,
+        kind,
+        path,
+        time: event.time,
+        running: true,
+        isError: false,
+        // A merged subtree window stamps its rows' source session; an absent
+        // or blank src keeps the single-log / old-host shape (no src key at
+        // all). The tool/result settlement spreads `{ ...op, ...patch }`, so
+        // the stamp survives it untouched.
+        ...(typeof event.src === 'string' && event.src !== '' ? { src: event.src } : {}),
+      }
       if (kind === 'edit') {
         const oldString = args.old_string
         const newString = args.new_string

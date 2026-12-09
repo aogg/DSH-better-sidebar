@@ -183,6 +183,13 @@ export interface SidebarSessionEvent {
   seq: number
   time: number
   data: Record<string, unknown>
+  /**
+   * Source session id inside a merged subtree window (the merged
+   * `changes.ops` window stamps the owning part's id on every row). Absent =
+   * the requested session itself — the single-log path and old hosts never
+   * carry it.
+   */
+  src?: string
 }
 
 /** One history row: the durable event plus an optional tool presentation view. */
