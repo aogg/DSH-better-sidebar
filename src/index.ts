@@ -99,6 +99,7 @@ import {
 // row bound, so it lives in a dependency-free module both can import.
 import { FS_TREES_MAX_PATHS } from './fs-batch.ts'
 import { activeWorktreeRootOf } from './active-worktree.ts'
+import { perf } from './perf-probe.ts'
 import { decodeTextAs, decodeTextBytes, isWideEncoding, lastLineBreakEnd, type TextEncoding } from './text-encoding.ts'
 import { MAX_EDITABLE_BYTES, PAGE_BYTES, WRITE_BODY_GUARD_BYTES } from './editor-limits.ts'
 import { homedir as osHomedir, hostname as osHostname, tmpdir as osTmpdir, userInfo as osUserInfo } from 'node:os'
@@ -896,25 +897,44 @@ function buildApi(
   // src/prompt-history-routes.ts (no list capability → the current session).
   return {
     'session.phase': async (payload) => {
+      const perfStartedAt = perf.enabled ? performance.now() : 0
       const sessionId = requireString(payload, 'sessionId')
       const session = ctx.sessions.get(sessionId)
-      if (session === undefined) return { blank: false }
+      if (session === undefined) {
+        if (perf.enabled) perf.span('session.phase', performance.now() - perfStartedAt, { sessionId, events: 0, blank: false, missing: true })
+        return { blank: false }
+      }
       // 与宿主会话列表投影同一规则：日志里没有 user/assistant message 即 blank ——
       // blank 会话里宿主不渲染会话头，插件挂在 header.utilities 的入口随之不可达，
       // 客户端据该字段把入口补到右上角（issue #698 / #623）。
-      const blank = !session
-        .snapshotEvents()
+      const snapshot = session.snapshotEvents()
+      const blank = !snapshot
         .some((event) => event.type === 'user/message' || event.type === 'assistant/message')
+      // The event count is the cost signal (a full log scan every resolve);
+      // it rides THIS span because the snapshot is taken exactly once here.
+      if (perf.enabled) perf.span('session.phase', performance.now() - perfStartedAt, { sessionId, events: snapshot.length, blank })
       return { blank }
     },
     'session.cwd': async (payload) => {
+      const perfStartedAt = perf.enabled ? performance.now() : 0
       // `fresh: true` rides the push path: the session push hub resolves a cwd
       // frame's answer through THIS route (see the resolver below), and a
       // client answering a bare legacy frame re-asks with fresh — both are the
       // explicit "the root moved" signal, so they skip the 3s TTL cache the
       // dropped-socket fallback poll relies on.
       const record = payload as { fresh?: unknown } | null
-      const { sessionId, cwd } = await cwdOf(payload, { fresh: record?.fresh === true })
+      const fresh = record?.fresh === true
+      const { sessionId, cwd } = await cwdOf(payload, { fresh })
+      if (perf.enabled) {
+        perf.span('session.cwd', performance.now() - perfStartedAt, {
+          sessionId,
+          fresh,
+          // `fresh` bypasses the active-worktree TTL cache by construction;
+          // whether the GIT PROBE ran is recorded by active-worktree.ts.
+          cacheHit: false,
+          remote: git.isRemoteWorkspaceCwd(cwd),
+        })
+      }
       return { sessionId, cwd, root: rootLabel(cwd), parent: parentOf(cwd) ?? null }
     },
     'fs.tree': async (payload) => {
@@ -932,6 +952,7 @@ function buildApi(
     // the single-path route and vice versa), and one failing level is reported
     // in place — the other levels still render.
     'fs.trees': async (payload) => {
+      const perfStartedAt = perf.enabled ? performance.now() : 0
       const { cwd } = await cwdOf(payload)
       const record = payload as { paths?: unknown; exclude?: unknown } | null
       const paths = Array.isArray(record?.paths)
@@ -967,6 +988,15 @@ function buildApi(
           return { path: requested, entries: [], truncated: false, error: messageOf(error) }
         }
       }))
+      if (perf.enabled) {
+        let entries = 0
+        let failed = 0
+        for (const level of levels) {
+          entries += level.entries.length
+          if (level.error !== undefined) failed += 1
+        }
+        perf.span('fs.trees', performance.now() - perfStartedAt, { dirs: levels.length, entries, failed })
+      }
       return { levels }
     },
     'fs.search': async (payload) => {
@@ -2458,6 +2488,37 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
     },
   }), 'dsh-better-sidebar: /sidebar/html preview route')
 
+  // ── Performance probe dump (read-only diagnostics) ──────────────────────
+  // `GET /sidebar/perf` answers the host probe's ring buffer as JSON — the
+  // only way to read it without a console attached. It is read-only by
+  // construction: the handler calls `perf.snapshot()` and nothing else, so no
+  // file content, no session log and no git output can be reached through it.
+  // The same-origin fence is the one every /sidebar route applies (a foreign
+  // site cannot read the response), and the response carries durations,
+  // counters, channel names, session ids and paths — no file bodies.
+  serviceReadyRegister(ctx, (webServer) => webServer.register({
+    kind: 'exact',
+    path: '/sidebar/perf',
+    handler: async (req, res) => {
+      if (!fence(req)) {
+        writeJson(res, 403, { ok: false, error: { code: 'forbidden', message: 'forbidden' } })
+        return
+      }
+      if (req.method !== 'GET') {
+        writeJson(res, 405, { ok: false, error: { code: 'method-error', message: 'method not allowed' } })
+        return
+      }
+      perf.count('http.perf.read')
+      writeJson(res, 200, {
+        enabled: perf.enabled,
+        thresholdMs: perf.thresholdMs,
+        capacity: perf.capacity,
+        serverTime: Date.now(),
+        records: perf.snapshot(),
+      })
+    },
+  }), 'dsh-better-sidebar: /sidebar/perf probe route')
+
   // ── Agent opens push WebSocket ─────────────────────────────────────────
   // Pushes `sidebar_open` requests for one session to the sidebar view: the
   // host queues each request in the registry (consume-on-send), so a
@@ -2623,13 +2684,38 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // （类型层收窄掉 noUncheckedIndexedAccess 给 Record 查找附加的 undefined，
   // buildApi 的字面量返回保证这两个方法存在；纯类型断言，无运行时行为。）
   const resolveSessionPhase = async (sessionId: string): Promise<{ blank: boolean }> => {
-    const answer = await (api['session.phase'] as ApiMethod)({ sessionId })
-    return answer as { blank: boolean }
+    const perfStartedAt = perf.enabled ? performance.now() : 0
+    try {
+      const answer = await (api['session.phase'] as ApiMethod)({ sessionId })
+      // The event count of the resolved snapshot rides the `session.phase`
+      // span (the route takes the snapshot exactly once); this span measures
+      // the resolver's own round trip — what a tool/call burst really costs.
+      if (perf.enabled) perf.span('session.resolvePhase', performance.now() - perfStartedAt, { sessionId, blank: (answer as { blank?: unknown }).blank === true })
+      return answer as { blank: boolean }
+    } catch (error) {
+      if (perf.enabled) perf.span('session.resolvePhase', performance.now() - perfStartedAt, { sessionId, failed: true })
+      throw error
+    }
   }
   const resolveSessionCwd = async (sessionId: string): Promise<{ sessionId: string; cwd: string; root: string; parent: string | null }> => {
-    // `fresh: true` 跳过 3s TTL 缓存。
-    const answer = await (api['session.cwd'] as ApiMethod)({ sessionId, fresh: true })
-    return answer as { sessionId: string; cwd: string; root: string; parent: string | null }
+    const perfStartedAt = perf.enabled ? performance.now() : 0
+    try {
+      // `fresh: true` 跳过 3s TTL 缓存。
+      const answer = await (api['session.cwd'] as ApiMethod)({ sessionId, fresh: true })
+      if (perf.enabled) {
+        perf.span('session.resolveCwd', performance.now() - perfStartedAt, {
+          sessionId,
+          fresh: true,
+          // Deterministic, not a guess: fresh bypasses the TTL cache. Whether
+          // the underlying git probe ran/cached is on the `worktree.*` spans.
+          cacheHit: false,
+        })
+      }
+      return answer as { sessionId: string; cwd: string; root: string; parent: string | null }
+    } catch (error) {
+      if (perf.enabled) perf.span('session.resolveCwd', performance.now() - perfStartedAt, { sessionId, fresh: true, failed: true })
+      throw error
+    }
   }
   const sessionPush = createSessionPushHub(events, {
     resolvePhase: resolveSessionPhase,

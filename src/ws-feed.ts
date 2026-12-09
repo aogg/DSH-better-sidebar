@@ -48,6 +48,7 @@
  * @module dsh-better-sidebar/ws-feed
  */
 import type { WebSocket } from 'ws'
+import { perf } from './perf-probe.ts'
 
 /** The channels the feed multiplexes (fs-watch is retired, not multiplexed). */
 export type FeedChannel = 'agent-opens' | 'git' | 'fs-jobs' | 'session' | 'sidechat'
@@ -300,6 +301,11 @@ export class FeedConnection {
     return this.entries.has(feedSubscriptionKey(channel, sessionId, args))
   }
 
+  /** Live subscriptions this connection holds (diagnostics only, no behavior). */
+  get subscriptionCount(): number {
+    return this.entries.size
+  }
+
   /** Fold one native channel frame into its envelope and write it. */
   private deliver(channel: FeedChannel, sessionId: string | undefined, data: unknown): void {
     if (this.closed) return
@@ -318,9 +324,53 @@ export class FeedConnection {
 }
 
 /**
+ * Wrap the channel table so every `handler.open` is timed (channel +
+ * whether the subscription carries a sessionId), without changing what the
+ * connection sees: the outcome, the refusal and a thrown error all pass
+ * through untouched.
+ * @param handlers - the assembled channel table.
+ * @param onTiming - receives one measurement per open attempt.
+ * @returns the wrapped table.
+ */
+function wrapFeedHandlers(
+  handlers: Readonly<Record<string, FeedChannelHandler>>,
+  onTiming: (channel: string, hasSessionId: boolean, ms: number) => void,
+): Record<string, FeedChannelHandler> {
+  const wrapped: Record<string, FeedChannelHandler> = {}
+  for (const [channel, handler] of Object.entries(handlers)) {
+    wrapped[channel] = {
+      open: (request) => {
+        const startedAt = performance.now()
+        try {
+          const outcome = handler.open(request)
+          onTiming(channel, request.sessionId !== undefined, performance.now() - startedAt)
+          return outcome
+        } catch (error) {
+          onTiming(channel, request.sessionId !== undefined, performance.now() - startedAt)
+          throw error
+        }
+      },
+    }
+  }
+  return wrapped
+}
+
+/**
  * Wire one accepted WebSocket to a feed connection — the endpoint shell's
  * whole job: control frames in, envelopes out, close/error releases every
  * subscription.
+ *
+ * Diagnostics ride here because this shell is the only place that knows the
+ * connection's own lifetime: one span per `handler.open` (channel + whether a
+ * sessionId rode it), the live subscription count as a gauge, and one summary
+ * line on close (uptime, subscription count, cumulative open time, reason).
+ *
+ * Two robustness fixes live here too (a throw inside any of these listeners
+ * would otherwise escape into the `ws` emitter and can take the host down):
+ * the `message` handler is contained (the frame is dropped, the connection
+ * stays up, the failure is recorded), and `error` now closes the connection
+ * AND terminates the socket — a close() alone waits for a peer that may
+ * never answer.
  * @param handlers - the channel table (see feed-channels.ts).
  * @param ws - the accepted socket.
  * @param options - forwarded to the connection (the per-connection cap).
@@ -331,8 +381,22 @@ export function attachFeedSocket(
   ws: WebSocket,
   options?: { maxSubscriptions?: number },
 ): FeedConnection {
+  const tracing = perf.enabled
+  const startedAt = tracing ? performance.now() : 0
+  /** Successful opens' cumulative time (the close summary's figure). */
+  let openMsTotal = 0
+  let openCount = 0
+  let summarized = false
+
+  const onOpenTiming = (channel: string, hasSessionId: boolean, ms: number): void => {
+    openMsTotal += ms
+    openCount += 1
+    perf.span('ws.feed.open', ms, { channel, hasSessionId })
+    perf.count('ws.feed.open.count')
+  }
+
   const connection = new FeedConnection({
-    handlers,
+    handlers: tracing ? wrapFeedHandlers(handlers, onOpenTiming) : handlers,
     send: (frame) => {
       try {
         ws.send(JSON.stringify(frame))
@@ -342,8 +406,71 @@ export function attachFeedSocket(
     },
     ...options,
   })
-  ws.on('message', (data: unknown) => { connection.handleRaw(data) })
-  ws.on('close', () => { connection.close() })
-  ws.on('error', () => { connection.close() })
+
+  /** One summary per connection, whichever of close/error arrives first. */
+  const summarize = (reason: string, subs: number, extra?: Record<string, unknown>): void => {
+    if (!tracing || summarized) return
+    summarized = true
+    perf.report('ws.feed.close', {
+      aliveMs: Math.round(performance.now() - startedAt),
+      subs,
+      opens: openCount,
+      openMs: Math.round(openMsTotal * 100) / 100,
+      reason,
+      ...extra,
+    })
+  }
+
+  ws.on('message', (data: unknown) => {
+    const frameStartedAt = tracing ? performance.now() : 0
+    try {
+      connection.handleRaw(data)
+    } catch (error) {
+      // Contained: a malformed/refused frame is already answered with an
+      // error frame inside handleRaw; anything that still throws is a wiring
+      // bug and must not become an uncaught exception in the ws emitter.
+      if (tracing) {
+        perf.report('ws.feed.message.error', {
+          message: error instanceof Error ? error.message : String(error),
+        })
+      } else {
+        console.error('[dsh-better-sidebar] feed message handler error:', error)
+      }
+    }
+    if (tracing) {
+      perf.count('ws.feed.inbound')
+      perf.span('ws.feed.message', performance.now() - frameStartedAt, {
+        subs: connection.subscriptionCount,
+        bytes: typeof data === 'string' ? data.length : undefined,
+      })
+      perf.gauge('ws.feed.subs', connection.subscriptionCount)
+    }
+  })
+  ws.on('close', (code: number, reason: unknown) => {
+    // Read the count BEFORE close() clears the subscription table.
+    const subs = connection.subscriptionCount
+    connection.close()
+    summarize('close', subs, {
+      ...(typeof code === 'number' ? { code } : {}),
+      ...(reason !== undefined && reason !== null ? { reasonText: String(reason) } : {}),
+    })
+  })
+  ws.on('error', (error: unknown) => {
+    const subs = connection.subscriptionCount
+    connection.close()
+    summarize('error', subs, { message: error instanceof Error ? error.message : String(error) })
+    // close() alone waits for the peer to complete the handshake; a socket
+    // whose error event fired may never answer, so drop the transport too.
+    // (Guard: minimal test doubles expose no terminate.)
+    const socket = ws as unknown as { terminate?: () => void }
+    if (typeof socket.terminate === 'function') {
+      try {
+        socket.terminate()
+      } catch {
+        // Already gone.
+      }
+    }
+  })
   return connection
 }
+

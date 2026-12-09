@@ -47,6 +47,7 @@ import { spawn } from 'node:child_process'
 import { resolve } from 'node:path'
 import { gitQueueKey, runInGitQueue } from './git-queue.ts'
 import { readBranchNames, readChildWorkTreeRoot, readCurrentBranch, readWorkTreeRoot } from './git-data.ts'
+import { perf } from './perf-probe.ts'
 
 /** A parsed `git status --porcelain=v1 -z` entry. */
 export interface GitStatusEntry {
@@ -526,16 +527,61 @@ export function remoteRootSpelling(sshCwd: string, nativeRoot: string): string |
   return `ssh://${match[1]}/${root}`
 }
 
+/** Git commands in flight in this process (the `git.inflight` gauge's source). */
+let gitInflight = 0
+
 /** Run one git command; resolves with stdout, rejects with GitCommandError.
  *  `input` (optional) is written to the child's stdin and the pipe closed —
  *  the `--stdin` readers (`check-ignore`) need it; every other command keeps
  *  the plain no-stdin spawn it always had. An `ssh://` cwd routes through the
  *  remote bridge (see the module comment); local paths keep the exact
- *  spawn they always had. */
+ *  spawn they always had.
+ *
+ *  Diagnostics (no behavior change): this is the ONE entry every git spawn
+ *  goes through, so the `git.run` span lives here — argv's first three items,
+ *  whether the cwd is remote, the timeout, whether the command FAILED BY
+ *  TIMEOUT, the stdout byte count and the duration — plus the in-flight
+ *  counter (`git.inflight` gauge), which is how a burst of parallel git
+ *  spawns becomes visible as a number instead of a feeling. */
 export function runGit(cwd: string, args: string[], timeoutMs = 30_000, input?: string): Promise<string> {
-  return isRemoteWorkspaceCwd(cwd)
+  const remote = isRemoteWorkspaceCwd(cwd)
+  if (!perf.enabled) {
+    return remote
+      ? runGitRemote(cwd, args, timeoutMs, input)
+      : runGitLocal(cwd, args, timeoutMs, input)
+  }
+  const startedAt = performance.now()
+  gitInflight += 1
+  perf.gauge('git.inflight', gitInflight)
+  const meta = (): Record<string, unknown> => ({
+    argv: args.slice(0, 3),
+    ssh: remote,
+    timeoutMs,
+  })
+  const promise = remote
     ? runGitRemote(cwd, args, timeoutMs, input)
     : runGitLocal(cwd, args, timeoutMs, input)
+  return promise.then(
+    (stdout) => {
+      gitInflight -= 1
+      perf.gauge('git.inflight', gitInflight)
+      perf.span('git.run', performance.now() - startedAt, { ...meta(), ok: true, bytes: stdout.length })
+      return stdout
+    },
+    (error: unknown) => {
+      gitInflight -= 1
+      perf.gauge('git.inflight', gitInflight)
+      const message = error instanceof Error ? error.message : String(error)
+      perf.span('git.run', performance.now() - startedAt, {
+        ...meta(),
+        ok: false,
+        // The two timeout paths (local SIGKILL, remote abort) both use this
+        // exact wording; matching it is cheaper than threading a flag out.
+        timedOut: message.includes('timed out after'),
+      })
+      throw error
+    },
+  )
 }
 
 /** The local half of {@link runGit}: `git -C <cwd> …` as one child process. */

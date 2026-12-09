@@ -55,6 +55,7 @@ import {
 } from '../ui/index.ts'
 import { buildChangeTree, dirPathsOf, sumLineCounts, type ChangeDir, type ChangeFile, type ChangeNode } from './change-tree.ts'
 import type { LensControl } from './lens-control.ts'
+import { clientPerf } from '../perf-probe.ts'
 import diffCss from '../diff/diff.module.css'
 import css from './changes.module.css'
 
@@ -442,6 +443,16 @@ export interface GitLensProps {
  * (`s:`/`u:`) so the two never fight over one row.
  */
 export const GitLens = forwardRef<LensControl, GitLensProps>(function GitLens(props, ref) {
+  // ── Render timing (diagnostics only, see docs/perf-probe.md) ────────────
+  // Entry → commit-phase effect (every commit). A body-only timer would miss
+  // the rows' commit, which is where a change list actually costs the frame.
+  const perfRenderStart = useRef(0)
+  if (clientPerf.enabled) perfRenderStart.current = performance.now()
+  useEffect(() => {
+    if (!clientPerf.enabled || perfRenderStart.current === 0) return
+    clientPerf.span('gitLens.render', performance.now() - perfRenderStart.current)
+    perfRenderStart.current = 0
+  })
   const {
     scope, onOpenFile, onPreview, selectedRef, visible, refreshTick = 0, ctx, pathFilter = null, onPathFilterChange,
     initialCollapsed, initialFilterDraft, initialWorktree,

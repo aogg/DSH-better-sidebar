@@ -11,6 +11,7 @@
  */
 import { SIDEBAR_PREFS_DEFAULTS, type SidebarPrefs } from '../prefs-shared.ts'
 import { sharedSlot } from './shared-state.ts'
+import { clientPerf } from './perf-probe.ts'
 
 /**
  * Tab type identifier. Builtins register their ids (editor / git / terminal
@@ -1256,6 +1257,12 @@ export class SidebarStore {
    * in one subscriber no longer costs the healthy ones their re-render.
    */
   private notify(): void {
+    // Count-only diagnostics: notifications per window and their fan-out
+    // width. The loop itself is untouched (same iteration, same containment).
+    if (clientPerf.enabled) {
+      clientPerf.count('store.notify')
+      clientPerf.gauge('store.listeners', this.listeners.size)
+    }
     for (const listener of [...this.listeners]) {
       try {
         listener()

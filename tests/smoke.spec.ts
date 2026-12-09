@@ -122,6 +122,7 @@ describe('host plugin smoke', () => {
       '/sidebar/archive',
       '/sidebar/file',
       '/sidebar/html',
+      '/sidebar/perf',
     ])
     expect(upgrades.map(route => route.path)).toEqual([
       '/sidebar/ws/agent-opens',

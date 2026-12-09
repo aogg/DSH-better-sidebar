@@ -114,6 +114,7 @@ import { uploadItemsFromDrop, uploadItemsFromFiles, type UploadItem } from './up
 import { fsLevelsGet, fsLevelsInvalidate, fsLevelsPut } from './fs-levels-store.ts'
 import { runFsTreesBatch } from './fs-trees-queue.ts'
 import { useFsJobsWatch } from './fs-jobs-push.ts'
+import { clientPerf } from './perf-probe.ts'
 import css from './sidebar.module.css'
 
 interface LevelData {
@@ -828,6 +829,18 @@ export function FileTree(props: {
    */
   service?: BetterSidebarService
 }) {
+  // ── Render timing (diagnostics only, see docs/perf-probe.md) ────────────
+  // Start at the component entry, close at the commit-phase effect below
+  // (no dependency array = every commit). Measuring just the function body
+  // would exclude the children and React's commit phase, which is where a
+  // tree's cost actually lands — so the span covers render + commit.
+  const perfRenderStart = useRef(0)
+  if (clientPerf.enabled) perfRenderStart.current = performance.now()
+  useEffect(() => {
+    if (!clientPerf.enabled || perfRenderStart.current === 0) return
+    clientPerf.span('fileTree.render', performance.now() - perfRenderStart.current)
+    perfRenderStart.current = 0
+  })
   // `onToggle` / `onOpenFile` are read through `propsRef` (the stable row
   // callbacks must not change identity when the caller re-renders).
   // `onReferenceFile` is read through `propsRef` like the other row callbacks.

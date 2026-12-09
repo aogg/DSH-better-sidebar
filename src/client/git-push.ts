@@ -41,6 +41,7 @@
  */
 import { useEffect, useMemo, useRef } from 'react'
 import { feedSubscribe, type FeedSubscription } from './feed-hub.ts'
+import { clientPerf } from './perf-probe.ts'
 
 /** One host frame: the worktree it names changed (the client's own spelling).
  *  `paths`, when present, narrows the reaction: the worktree-relative POSIX
@@ -98,11 +99,21 @@ export function openGitPush(
 ): GitPushConnection {
   let sub: FeedSubscription | undefined
   const onData = (data: unknown): void => {
-    if (data === null || typeof data !== 'object') return
+    const tracing = clientPerf.enabled
+    const startedAt = tracing ? performance.now() : 0
+    if (data === null || typeof data !== 'object') {
+      if (tracing) clientPerf.count('git.frame.invalid')
+      return
+    }
     const frame = data as GitPushFrame
     // A malformed or foreign frame is a late/dirty notice, not an invalidation.
-    if (frame.kind !== 'git' || typeof frame.worktree !== 'string' || frame.worktree === '') return
+    if (frame.kind !== 'git' || typeof frame.worktree !== 'string' || frame.worktree === '') {
+      if (tracing) clientPerf.count('git.frame.invalid')
+      return
+    }
     onFrame(frame)
+    // Frame arrival → dispatch (validate + hand to the subscriber's re-pull).
+    if (tracing) clientPerf.span('git.dispatch', performance.now() - startedAt, { paths: frame.paths?.length ?? 0 })
   }
   /** Join (or re-point) the session's key with the current union. */
   const sync = (): void => {

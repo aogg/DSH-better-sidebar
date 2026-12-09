@@ -45,6 +45,7 @@
  * by sessionId and the frame filter below keeps the protocol's own guards.
  */
 import { feedSubscribe, type FeedSubscription } from './feed-hub.ts'
+import { clientPerf } from './perf-probe.ts'
 
 /** One host frame: which watched session changed, which fact — and maybe the answer. */
 export interface SessionPushFrame {
@@ -152,9 +153,17 @@ export function openSessionPush(
   const subs = new Map<string, FeedSubscription>()
   /** Land one validated feed payload on the caller. */
   const onData = (data: unknown): void => {
+    const tracing = clientPerf.enabled
+    const startedAt = tracing ? performance.now() : 0
     const frame = parseFrame(data)
-    if (frame === undefined) return
+    if (frame === undefined) {
+      if (tracing) clientPerf.count('session.frame.dropped')
+      return
+    }
     onFrame(frame)
+    // Dispatch cost of one frame (validate + hand to the caller's handler);
+    // the per-channel frame/byte counters live in feed-hub.ts.
+    if (tracing) clientPerf.span('session.dispatch', performance.now() - startedAt, { kind: frame.kind })
   }
   /** Bring the live subscriptions in line with the current watch set: ids
    * the set lost are unsubscribed, ids it gained subscribe (delta, so a

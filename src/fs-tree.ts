@@ -23,6 +23,7 @@ import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
 import { SidebarError } from './wire.ts'
 import type { ExcludeMatcher } from './exclude-patterns.ts'
 import { disableNative, nativeCompactProbe } from './native/index.ts'
+import { perf } from './perf-probe.ts'
 
 /** One explorer row. */
 export interface SidebarFsEntry {
@@ -125,12 +126,15 @@ export function invalidateDirectoryCache(path?: string): void {
 const DIRECTORY_CACHE_MAX = 512
 
 /** Read one level through the cache when it is fresh. */
-async function listDirectoryCached(path: string, maxEntries: number, exclude?: ExcludeMatcher, gate?: ProbeGate): Promise<SidebarFsListing> {
+async function listDirectoryCached(path: string, maxEntries: number, exclude?: ExcludeMatcher, gate?: ProbeGate, stats?: { cacheHit: boolean }): Promise<SidebarFsListing> {
   const key = cacheKey(path, maxEntries, exclude)
   const now = Date.now()
   const hit = directoryCache.get(key)
   // A cached level runs no filesystem probe at all, so it never spends budget.
-  if (hit !== undefined && now - hit.at < DIRECTORY_CACHE_TTL_MS) return hit.listing
+  if (hit !== undefined && now - hit.at < DIRECTORY_CACHE_TTL_MS) {
+    if (stats !== undefined) stats.cacheHit = true
+    return hit.listing
+  }
   const listing = await readDirectory(path, maxEntries, exclude, gate)
   // Bounded: a deep walk of many directories must not grow this map without
   // limit (entries are tiny, but an unbounded map in a long-lived host is a
@@ -157,7 +161,24 @@ async function listDirectoryCached(path: string, maxEntries: number, exclude?: E
  * @throws {SidebarError} fs-error when the level is unreadable or not a directory.
  */
 export async function listDirectory(path: string, maxEntries = 1000, exclude?: ExcludeMatcher, gate?: ProbeGate): Promise<SidebarFsListing> {
-  return await listDirectoryCached(path, maxEntries, exclude, gate)
+  if (!perf.enabled) return await listDirectoryCached(path, maxEntries, exclude, gate)
+  // One span for the whole level (never per entry): directories read, entries
+  // returned, whether the level was cache-served, whether it was truncated.
+  const startedAt = performance.now()
+  const stats = { cacheHit: false }
+  try {
+    const listing = await listDirectoryCached(path, maxEntries, exclude, gate, stats)
+    perf.span('fs.list', performance.now() - startedAt, {
+      dirs: 1,
+      entries: listing.entries.length,
+      truncated: listing.truncated,
+      cacheHit: stats.cacheHit,
+    })
+    return listing
+  } catch (error) {
+    perf.span('fs.list', performance.now() - startedAt, { dirs: 1, cacheHit: stats.cacheHit, failed: true })
+    throw error
+  }
 }
 
 /** Read one level straight from the filesystem (the cache's slow path). */

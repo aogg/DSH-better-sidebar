@@ -65,6 +65,7 @@
 import type { WebSocket } from 'ws'
 import type { Context } from './context-types.ts'
 import type { SidechatGlobalThreadRow } from './sidechat-core.ts'
+import { perf } from './perf-probe.ts'
 
 /** Coalescing window for durable session appends. */
 const DURABLE_DEBOUNCE_MS = 60
@@ -409,6 +410,7 @@ class SidechatSubscriptionImpl {
         const roots = this.threadsRoots
         if (this.closed || !this.threads || roots === undefined) return
         let result: { rows: SidechatGlobalThreadRow[]; degraded: boolean }
+        const perfStartedAt = perf.enabled ? performance.now() : 0
         try {
           result = this.census !== undefined
             ? await this.census(roots)
@@ -421,6 +423,17 @@ class SidechatSubscriptionImpl {
           // must never die on its own data path.
           console.error('[dsh-better-sidebar] sidechat threads census failed:', error)
           result = { rows: [], degraded: true }
+        }
+        if (perf.enabled) {
+          // The census is the scan-class operation of this module: roots =
+          // directories walked, rows = entries enumerated. One span per
+          // computation (the pump coalesces bursts, so this stays rare).
+          perf.span('sidechat.census', performance.now() - perfStartedAt, {
+            roots: roots.length,
+            rows: result.rows.length,
+            degraded: result.degraded,
+            pushed: !threadsRowsEqual(result.rows, this.pushedRows) || result.degraded !== this.pushedDegraded,
+          })
         }
         if (this.closed) return
         // Push only on a REAL change against this subscription's last

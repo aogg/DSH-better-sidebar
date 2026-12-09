@@ -31,6 +31,7 @@ import { dirname, isAbsolute, join, sep } from 'node:path'
 import type { Context, SidebarSessionEvent } from './context-types.ts'
 import { requireAbsolute } from './fs-tree.ts'
 import { runGit } from './git.ts'
+import { perf } from './perf-probe.ts'
 import { readPersistedSessionOf } from './session-store.ts'
 
 /** How long one computed root is reused before the event log is scanned again. */
@@ -77,13 +78,22 @@ function pathUnderOf(base: string, target: string): boolean {
   return t === b || t.startsWith(`${b}/`)
 }
 
-/** `git rev-parse --show-toplevel` of an existing directory, or undefined. */
+/** `git rev-parse --show-toplevel` of an existing directory, or undefined.
+ *  Timed unconditionally: this is the spawn the `fresh` cwd scan pays on every
+ *  tool/call burst, so its duration is the chain's unit cost. */
 async function gitTopLevelOf(cwd: string): Promise<string | undefined> {
   if (cwd === '' || !isAbsolute(cwd)) return undefined
+  const startedAt = perf.enabled ? performance.now() : 0
   try {
-    if (!(await stat(cwd)).isDirectory()) return undefined
-    return (await runGit(cwd, ['rev-parse', '--show-toplevel'])).trim()
+    if (!(await stat(cwd)).isDirectory()) {
+      if (perf.enabled) perf.span('worktree.gitTop', performance.now() - startedAt, { notDir: true })
+      return undefined
+    }
+    const top = (await runGit(cwd, ['rev-parse', '--show-toplevel'])).trim()
+    if (perf.enabled) perf.span('worktree.gitTop', performance.now() - startedAt, { ok: top !== '' })
+    return top
   } catch {
+    if (perf.enabled) perf.span('worktree.gitTop', performance.now() - startedAt, { failed: true })
     return undefined
   }
 }
@@ -188,8 +198,14 @@ async function isLinkedWorktree(top: string): Promise<boolean> {
   return linked
 }
 
-/** The newest linked worktree the session's tool/call paths resolve to. */
-async function activeRootFromEvents(events: readonly SidebarSessionEvent[], base: string): Promise<string | undefined> {
+/** The newest linked worktree the session's tool/call paths resolve to.
+ *  `stats` is the probe counter the diagnostic wrapper reads (undefined =
+ *  tracing off, zero extra work). */
+async function activeRootFromEventsImpl(
+  events: readonly SidebarSessionEvent[],
+  base: string,
+  stats?: { probes: number },
+): Promise<string | undefined> {
   if (events.length === 0) return undefined
   const baseKey = pathKeyOf(base)
   const start = Math.max(0, events.length - ACTIVE_ROOT_MAX_EVENTS)
@@ -205,6 +221,7 @@ async function activeRootFromEvents(events: readonly SidebarSessionEvent[], base
     for (const candidate of ordered) {
       if (probes >= ACTIVE_ROOT_MAX_PROBES) break
       probes += 1
+      if (stats !== undefined) stats.probes = probes
       const top = await topOfActivePath(candidate.path)
       if (top === undefined) continue
       const topKey = pathKeyOf(top)
@@ -228,6 +245,24 @@ async function activeRootFromEvents(events: readonly SidebarSessionEvent[], base
     if (probes >= ACTIVE_ROOT_MAX_PROBES) return undefined
   }
   return undefined
+}
+
+/**
+ * Diagnostics wrapper of {@link activeRootFromEventsImpl}: one span per scan
+ * carrying the event count, the number of git probes it actually ran, and
+ * whether it found a linked worktree. Disabled = a straight pass-through.
+ */
+async function activeRootFromEvents(events: readonly SidebarSessionEvent[], base: string): Promise<string | undefined> {
+  if (!perf.enabled) return activeRootFromEventsImpl(events, base)
+  const startedAt = performance.now()
+  const stats = { probes: 0 }
+  const found = await activeRootFromEventsImpl(events, base, stats)
+  perf.span('worktree.scan', performance.now() - startedAt, {
+    events: events.length,
+    probes: stats.probes,
+    found: found !== undefined,
+  })
+  return found
 }
 
 /** The session's live event log, or the persisted one while it is detached. */
@@ -256,6 +291,28 @@ export async function activeWorktreeRootOf(
   base: string,
   opts?: { fresh?: boolean },
 ): Promise<string> {
+  if (!perf.enabled) return activeWorktreeRootOfImpl(ctx, sessionId, base, opts)
+  const startedAt = performance.now()
+  const stats = { cacheHit: false, events: 0 }
+  const root = await activeWorktreeRootOfImpl(ctx, sessionId, base, opts, stats)
+  perf.span('worktree.root', performance.now() - startedAt, {
+    sessionId,
+    fresh: opts?.fresh === true,
+    cacheHit: stats.cacheHit,
+    events: stats.events,
+  })
+  return root
+}
+
+/** The implementation of {@link activeWorktreeRootOf}; `stats` is the
+ *  diagnostic out-parameter (undefined = tracing off, zero extra work). */
+async function activeWorktreeRootOfImpl(
+  ctx: Context,
+  sessionId: string,
+  base: string,
+  opts?: { fresh?: boolean },
+  stats?: { cacheHit: boolean; events: number },
+): Promise<string> {
   if (base === '') return base
   const override = (process.env[ACTIVE_ROOT_OVERRIDE_ENV] ?? '').trim()
   if (override !== '' && isAbsolute(override)) return requireAbsolute(override)
@@ -268,7 +325,10 @@ export async function activeWorktreeRootOf(
   // signal that must recompute now — and it still lands in the cache below.
   if (opts?.fresh !== true) {
     const cached = activeWorktreeRootCache.get(sessionId)
-    if (cached !== undefined && cached.expires > Date.now() && cached.base === base) return cached.root
+    if (cached !== undefined && cached.expires > Date.now() && cached.base === base) {
+      if (stats !== undefined) stats.cacheHit = true
+      return cached.root
+    }
   }
   const top = await gitTopLevelOf(base)
   if (top === undefined) {
@@ -279,8 +339,11 @@ export async function activeWorktreeRootOf(
   }
   const canonicalTop = requireAbsolute(top)
   const effectiveBase = pathUnderOf(base, canonicalTop) ? base : canonicalTop
-  const active = await activeRootFromEvents(await sessionEventsOf(ctx, sessionId), effectiveBase)
+  const events = await sessionEventsOf(ctx, sessionId)
+  if (stats !== undefined) stats.events = events.length
+  const active = await activeRootFromEvents(events, effectiveBase)
   const root = active ?? effectiveBase
   activeWorktreeRootCache.set(sessionId, { root, base, expires: Date.now() + ACTIVE_ROOT_TTL_MS })
   return root
 }
+

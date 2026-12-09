@@ -90,6 +90,7 @@
 import type { WebSocket } from 'ws'
 import type { Context } from './context-types.ts'
 import type { HistorySendRecord } from './prompt-history-extract.ts'
+import { perf } from './perf-probe.ts'
 
 /** Coalescing window for `tool/call` (cwd) notices. */
 const CWD_DEBOUNCE_MS = 250
@@ -99,6 +100,8 @@ const TURN_COALESCE_MS = 400
 const OPS_DEBOUNCE_MS = 250
 /** Session ids one socket may watch (a resource guard, not a policy). */
 const MAX_WATCHED = 64
+/** A `history` frame this large is recorded as an immediate line (diagnostics). */
+const HISTORY_FRAME_ALERT_BYTES = 64 * 1024
 
 /** The frames the host pushes: which watched session, which fact — and the answer. */
 export type SessionPushFrame =
@@ -259,31 +262,52 @@ export function createSessionPushHub(ctx: Context, options?: SessionPushHubOptio
   const offEvent = ctx.on('session/event', (session, event) => {
     const sessionId = (session as { id?: unknown } | null)?.id
     if (typeof sessionId !== 'string') return
+    // Diagnostics: the fan-out cost is `subscriptions × per-subscription work`
+    // — one span per event row carries both halves (the subscription count and
+    // the number of notify calls actually made), so "one tool/call burst × N
+    // sessions" becomes a measurable product instead of a suspicion.
+    const perfStartedAt = perf.enabled ? performance.now() : 0
+    /** Notify calls the fan-out below actually made. */
+    let notified = 0
     // EVERY durable row invalidates the session's ops-delta consumers first
     // (changes tab, file-op stream, Tasks telemetry): each folds its own
     // subset of the log, so the one honest signal is "a row landed", with the
     // per-socket 250ms window bounding a burst. The specific kinds below stay
     // exactly as they were.
-    for (const subscription of subscriptions) subscription.notifyOps(sessionId, event.seq)
+    for (const subscription of subscriptions) {
+      subscription.notifyOps(sessionId, event.seq)
+      notified += 1
+    }
     // Same verdict as the `session.phase` route: the first user/assistant
     // message is the flip out of blank.
     if (event.type === 'user/message' || event.type === 'assistant/message') {
-      for (const subscription of subscriptions) subscription.notifyPhase(sessionId)
+      for (const subscription of subscriptions) {
+        subscription.notifyPhase(sessionId)
+        notified += 1
+      }
       // A durable `assistant/message` row is one SETTLED reply step (stream
       // frames never reach the log) — each row schedules its own coalesced
       // turn beat, so the turn's last row pushes the completion frame. A
       // `user/message` is the ask, not an answer: no turn frame for it.
       if (event.type === 'assistant/message') {
-        for (const subscription of subscriptions) subscription.notifyTurn(sessionId)
+        for (const subscription of subscriptions) {
+          subscription.notifyTurn(sessionId)
+          notified += 1
+        }
       }
+      if (perf.enabled) perf.span('session.fanout', performance.now() - perfStartedAt, { event: event.type, subs: subscriptions.size, notified })
       return
     }
     // A tool call only HINTS that the active root may have moved; the 250ms
     // window bounds the frequency, and the window's frame resolves the answer
     // itself (fresh), so the client never has to re-ask over HTTP.
     if (event.type === 'tool/call') {
-      for (const subscription of subscriptions) subscription.notifyCwd(sessionId)
+      for (const subscription of subscriptions) {
+        subscription.notifyCwd(sessionId)
+        notified += 1
+      }
     }
+    if (perf.enabled) perf.span('session.fanout', performance.now() - perfStartedAt, { event: event.type, subs: subscriptions.size, notified })
   })
   return {
     subscribe: (sub) => openSubscription(sub),
@@ -309,13 +333,31 @@ export function createSessionPushHub(ctx: Context, options?: SessionPushHubOptio
       // Event level, no one-shot/debounce: each record batch goes out as-is to
       // every socket watching the session (unwatched sockets stay silent).
       if (records.length === 0) return
-      for (const subscription of subscriptions) subscription.notifyHistory(sessionId, records)
+      const perfStartedAt = perf.enabled ? performance.now() : 0
+      let sent = 0
+      for (const subscription of subscriptions) {
+        subscription.notifyHistory(sessionId, records)
+        sent += 1
+      }
+      if (perf.enabled) {
+        // Per-batch totals (independent of how many sockets receive it), so
+        // "how many records move per notice" is answerable from one counter.
+        perf.count('session.history.batches')
+        perf.count('session.history.batch.records', records.length)
+        perf.span('session.history.fanout', performance.now() - perfStartedAt, { records: records.length, subs: sent })
+      }
     },
     notifyHistorySeed: (projectRoot, seeding) => {
       // Project-scoped: broadcast, no watch filter (the seeding tab may not
       // watch every session the scan covers yet — that is exactly the gap the
       // completion frame's client-side refetch closes).
-      for (const subscription of subscriptions) subscription.notifyHistorySeed(projectRoot, seeding)
+      const perfStartedAt = perf.enabled ? performance.now() : 0
+      let sent = 0
+      for (const subscription of subscriptions) {
+        subscription.notifyHistorySeed(projectRoot, seeding)
+        sent += 1
+      }
+      if (perf.enabled) perf.span('session.historySeed.fanout', performance.now() - perfStartedAt, { subs: sent, seeding })
     },
     dispose: () => {
       offEvent()
@@ -446,7 +488,25 @@ class SessionSubscriptionImpl {
    */
   notifyHistory(sessionId: string, records: readonly HistorySendRecord[]): void {
     if (this.closed || !this.watched.has(sessionId)) return
-    this.send({ kind: 'history', sessionId, records: [...records] })
+    const frame: SessionPushFrame = { kind: 'history', sessionId, records: [...records] }
+    // The history frame is the ONLY unbounded one on this channel (every other
+    // kind is a small constant shape), so it is the only place where measuring
+    // the serialized size is worth its cost. The size is taken once and only
+    // recorded when it crosses the 64 KiB frame budget — the known suspicion.
+    if (perf.enabled) {
+      const bytes = JSON.stringify(frame).length
+      if (bytes > HISTORY_FRAME_ALERT_BYTES) {
+        // The known suspicion: one unbounded frame. Record count AND bytes on
+        // an immediate line, because this is exactly the frame that must be
+        // visible without reading the ring.
+        perf.report('session.history.frame', { sessionId, records: records.length, bytes })
+      } else {
+        perf.count('session.history.frames')
+        perf.count('session.history.bytes', bytes)
+        perf.count('session.history.records', records.length)
+      }
+    }
+    this.send(frame)
   }
 
   /**
@@ -598,6 +658,8 @@ class SessionSubscriptionImpl {
   /** Push one notice (silently dropped once the subscription is gone). */
   private send(frame: SessionPushFrame): void {
     if (this.closed) return
+    // Per-kind frame counter (aggregated by the probe, never one line each).
+    if (perf.enabled) perf.count(`session.frame.${frame.kind}`)
     this.onFrame(frame)
   }
 

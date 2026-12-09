@@ -38,6 +38,7 @@
  */
 import { useEffect, useMemo, useRef } from 'react'
 import { feedSubscribe, type FeedSubscription } from './feed-hub.ts'
+import { clientPerf } from './perf-probe.ts'
 
 /** One transfer job's status snapshot (the frame payload, never the bytes). */
 export interface TransferPushStatus {
@@ -97,18 +98,35 @@ export function openFsJobsPush(
 ): FsJobsPushConnection {
   let sub: FeedSubscription | undefined
   const onData = (data: unknown): void => {
-    if (data === null || typeof data !== 'object' || typeof (data as FsJobsFrame).kind !== 'string') return
+    const tracing = clientPerf.enabled
+    const startedAt = tracing ? performance.now() : 0
+    if (data === null || typeof data !== 'object' || typeof (data as FsJobsFrame).kind !== 'string') {
+      if (tracing) clientPerf.count('fsJobs.frame.invalid')
+      return
+    }
     const frame = data as FsJobsFrame
     // A malformed or foreign frame is noise, never a status update.
     if (frame.kind === 'archive') {
-      if (typeof frame.id !== 'string' || frame.id === '') return
-      if (frame.state !== 'building' && frame.state !== 'ready' && frame.state !== 'error') return
+      if (typeof frame.id !== 'string' || frame.id === '') {
+        if (tracing) clientPerf.count('fsJobs.frame.invalid')
+        return
+      }
+      if (frame.state !== 'building' && frame.state !== 'ready' && frame.state !== 'error') {
+        if (tracing) clientPerf.count('fsJobs.frame.invalid')
+        return
+      }
     } else if (frame.kind === 'transfer') {
-      if (typeof frame.transferId !== 'string' || frame.transferId === '') return
+      if (typeof frame.transferId !== 'string' || frame.transferId === '') {
+        if (tracing) clientPerf.count('fsJobs.frame.invalid')
+        return
+      }
     } else {
+      if (tracing) clientPerf.count('fsJobs.frame.invalid')
       return
     }
     onFrame(frame)
+    // Frame arrival → dispatch (validate + hand to the subscriber).
+    if (tracing) clientPerf.span('fsJobs.dispatch', performance.now() - startedAt, { kind: frame.kind })
   }
   /** Join (or re-point) the session's key with the current union. */
   const sync = (): void => {

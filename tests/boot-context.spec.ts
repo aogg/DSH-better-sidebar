@@ -50,6 +50,7 @@ const EXPECTED_ROUTES = [
   '/sidebar/archive',
   '/sidebar/file',
   '/sidebar/html',
+  '/sidebar/perf',
 ] as const
 const EXPECTED_UPGRADES = [
   '/sidebar/ws/agent-opens',

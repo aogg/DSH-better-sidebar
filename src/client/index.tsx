@@ -38,6 +38,7 @@ import { registerWorkspaceLinkMenu } from './workspace-link-menu.ts'
 import { registerWorkspaceFocus } from './workspace-focus-dom.ts'
 import { api } from './api.ts'
 import { safeCall, safeEffect, safeProvide } from './boot-context.ts'
+import { clientPerf, observeLongTasks } from './perf-probe.ts'
 import { LOCALE_NS, attachLocale, attachBetterLocale, zh, en } from './locales.ts'
 import { loadChunk } from './chunk-loader.ts'
 import css from './sidebar.module.css'
@@ -71,6 +72,11 @@ export const inject = ['slots', 'sessions', 'locale', 'modules', 'connection', '
  * @param ctx - the client cordis context (slots, sessions).
  */
 export function apply(ctx: Context): void {
+  // Performance probe (read-only diagnostics): the long-task observer is the
+  // only place the client probe needs wiring — every other record comes from
+  // the module that owns the operation. Unavailable API → a silent no-op.
+  observeLongTasks()
+  clientPerf.mark('client.apply')
   // A failure anywhere in the client lifecycle must never take the app down
   // silently: log with the plugin prefix and pin a visible diagnostic strip
   // to the page so a blank panel is never the only symptom. This strip is

@@ -25,6 +25,7 @@ import { createInterface } from 'node:readline'
 import { join, posix, sep, win32 } from 'node:path'
 import { homedir } from 'node:os'
 import { debugLog } from './search-debug.ts'
+import { perf } from './perf-probe.ts'
 
 export type Engine = 'fd' | 'rg'
 
@@ -549,12 +550,26 @@ export async function runEngine(
   query: string,
   maxMatches: number,
 ): Promise<EngineResult> {
+  const perfStartedAt = perf.enabled ? performance.now() : 0
   try {
-    return await runner(probe, root, query, maxMatches)
+    const result = await runner(probe, root, query, maxMatches)
+    if (perf.enabled) {
+      perf.span('search.engine', performance.now() - perfStartedAt, {
+        engine: probe.engine,
+        // One scan entry, never per match: the root is the unit of cost, the
+        // match count is the answer's size.
+        dirs: 1,
+        matches: result.paths.length,
+        truncated: result.truncated,
+      })
+    }
+    return result
   } catch (error) {
     if (error instanceof EngineTimeoutError) {
+      if (perf.enabled) perf.span('search.engine', performance.now() - perfStartedAt, { engine: probe.engine, timedOut: true })
       debugLog(`[dsh-search] engine ${probe.engine} timed out (tree too large), falling back`)
     } else {
+      if (perf.enabled) perf.span('search.engine', performance.now() - perfStartedAt, { engine: probe.engine, failed: true })
       broken.add(probe.engine)
       debugLog(`[dsh-search] engine ${probe.engine} failed at runtime, disabled: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -578,8 +593,23 @@ export async function runEngineArgv(
   cwd: string,
   cap: number,
 ): Promise<{ lines: string[]; truncated: boolean }> {
+  const perfStartedAt = perf.enabled ? performance.now() : 0
   const child = spawner(probe.binary, argv, { cwd, stdio: ['ignore', 'pipe', 'ignore'] })
-  return streamLines(child, cap)
+  try {
+    const result = await streamLines(child, cap)
+    if (perf.enabled) {
+      perf.span('search.engineArgv', performance.now() - perfStartedAt, {
+        engine: probe.engine,
+        // One scan entry: lines returned + whether the cap cut it short.
+        lines: result.lines.length,
+        truncated: result.truncated,
+      })
+    }
+    return result
+  } catch (error) {
+    if (perf.enabled) perf.span('search.engineArgv', performance.now() - perfStartedAt, { engine: probe.engine, timedOut: error instanceof EngineTimeoutError })
+    throw error
+  }
 }
 
 /** The engines a caller may actually try (verified, not broken). */

@@ -50,6 +50,7 @@
  * @module dsh-better-sidebar/feed-hub
  */
 import { hostWebSocketUrl } from './host-route-url.ts'
+import { clientPerf } from './perf-probe.ts'
 
 /** The channels the feed endpoint multiplexes. */
 export type FeedChannel = 'git' | 'fs-jobs' | 'session' | 'sidechat' | 'agent-opens'
@@ -177,6 +178,29 @@ let failures = 0
  * follows it is a RECONNECT (the gap swallowed frames), not the first open. */
 let dropped = false
 
+/**
+ * Diagnostics state of the CURRENT socket (never read by protocol logic):
+ * when it opened, when the last frame was received/sent, the send-side
+ * `bufferedAmount` peak, and whether the first frame still has to be timed.
+ * Maintained only while the probe is enabled.
+ */
+let openedAtMs = 0
+let firstFrameStartMs = 0
+let lastRecvAtMs = 0
+let lastSendAtMs = 0
+let bufferedPeak = 0
+let firstFramePending = false
+
+/** Channel distribution of the live (non-suspended) entries, for the summary. */
+function channelDistribution(): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const entry of entries.values()) {
+    if (entry.suspended) continue
+    counts[entry.channel] = (counts[entry.channel] ?? 0) + 1
+  }
+  return counts
+}
+
 /** Build the registry key of one subscription (NUL-joined — no part can contain one). */
 function subscriptionKey(channel: FeedChannel, sessionId: string | undefined, args: object | undefined): string {
   return `${channel}\u0000${sessionId ?? ''}\u0000${JSON.stringify(args ?? null)}`
@@ -227,7 +251,18 @@ function isOpen(): boolean {
 
 /** Send one control frame when the socket can carry it. */
 function sendControl(frame: Record<string, unknown>): void {
-  if (isOpen()) socket?.send(JSON.stringify(frame))
+  if (!isOpen()) return
+  socket?.send(JSON.stringify(frame))
+  if (!clientPerf.enabled) return
+  // Send-side backpressure: a growing `bufferedAmount` is the only client-side
+  // evidence that the socket — not the UI — is the slow end. The gauge carries
+  // the RUNNING PEAK (it always reports max), so the flushed value is the high
+  // water mark of the window, not the value at flush time.
+  lastSendAtMs = Date.now()
+  const buffered = socket?.bufferedAmount ?? 0
+  if (buffered > bufferedPeak) bufferedPeak = buffered
+  clientPerf.gauge('feed.buffered', bufferedPeak)
+  clientPerf.count('feed.sent')
 }
 
 /** The wire `sub` frame of one entry. */
@@ -277,15 +312,35 @@ function ensureConnection(): void {
   if (socket !== null || retry !== undefined) return
   const connect = (): void => {
     if (entries.size === 0) return
-    socket = new WebSocket(hostWebSocketUrl('sidebar/ws/feed').toString())
-    socket.onopen = () => {
+    const created = new WebSocket(hostWebSocketUrl('sidebar/ws/feed').toString())
+    socket = created
+    if (clientPerf.enabled) openedAtMs = performance.now()
+    created.onopen = () => {
       failures = 0
       const recovered = dropped
       dropped = false
+      const perfStartedAt = clientPerf.enabled ? performance.now() : 0
+      if (clientPerf.enabled) {
+        firstFramePending = true
+        firstFrameStartMs = perfStartedAt
+        lastRecvAtMs = 0
+      }
       emitHubEvent({ type: 'open' })
       // Re-announce every live subscription: the host's watch answers
       // (session phase/cwd seeds, git/fs-jobs snapshots) ride this replay.
       for (const entry of [...entries.values()]) announce(entry)
+      // Diagnostics: the replay is what a reconnect pays up front — one
+      // `sub` (+ stored `watch`) per live key, sent back to back.
+      if (clientPerf.enabled) {
+        let subscribers = 0
+        for (const entry of entries.values()) subscribers += entry.handles.size
+        clientPerf.span('feed.replay', performance.now() - perfStartedAt, {
+          entries: entries.size,
+          subscribers,
+          channels: channelDistribution(),
+          recovered,
+        })
+      }
       for (const entry of [...entries.values()]) {
         for (const subscriber of [...entry.handles]) {
           try {
@@ -297,24 +352,84 @@ function ensureConnection(): void {
         }
       }
     }
-    socket.onmessage = (event: MessageEvent): void => {
+    created.onmessage = (event: MessageEvent): void => {
       if (typeof event.data !== 'string') return
-      let frame: Record<string, unknown>
+      const tracing = clientPerf.enabled
+      const perfStartedAt = tracing ? performance.now() : 0
+      if (tracing) lastRecvAtMs = Date.now()
+      /** The channel this frame was routed to (diagnostics only). */
+      let routedChannel: string | undefined
       try {
-        frame = JSON.parse(event.data) as Record<string, unknown>
-      } catch {
-        return
+        let frame: Record<string, unknown>
+        try {
+          frame = JSON.parse(event.data) as Record<string, unknown>
+        } catch {
+          return
+        }
+        if (frame === null || typeof frame !== 'object') return
+        if (typeof frame.error === 'string') {
+          routedChannel = typeof frame.channel === 'string' ? frame.channel : 'error'
+          routeError(frame.error, frame)
+          return
+        }
+        if (typeof frame.channel !== 'string') return
+        routedChannel = frame.channel
+        routeData(frame as unknown as FeedDataFrame)
+      } finally {
+        // Dispatch timing plus the per-channel frame/byte counters the 10 s
+        // flush turns into "frames and bytes per window" — the numbers a
+        // reconnect storm or a chatty channel shows up in.
+        if (tracing) {
+          const bytes = event.data.length
+          clientPerf.span('feed.dispatch', performance.now() - perfStartedAt, {
+            ...(routedChannel !== undefined ? { channel: routedChannel } : {}),
+            bytes,
+          })
+          if (routedChannel !== undefined) {
+            clientPerf.count(`feed.frame.${routedChannel}`)
+            clientPerf.count(`feed.bytes.${routedChannel}`, bytes)
+          } else {
+            clientPerf.count('feed.frame.undispatched')
+          }
+          if (firstFramePending) {
+            firstFramePending = false
+            clientPerf.span('feed.firstFrame', performance.now() - firstFrameStartMs)
+          }
+        }
       }
-      if (frame === null || typeof frame !== 'object') return
-      if (typeof frame.error === 'string') {
-        routeError(frame.error, frame)
-        return
-      }
-      if (typeof frame.channel !== 'string') return
-      routeData(frame as unknown as FeedDataFrame)
     }
-    socket.onclose = () => {
+    created.onclose = (event: CloseEvent): void => {
       socket = null
+      if (clientPerf.enabled) {
+        // The P0 signal: how long the socket lived, when a frame last moved
+        // in each direction, what it was carrying — the figure that tells
+        // "reclaimed while idle" apart from "silent under load".
+        const closeEvent = event as CloseEvent | undefined
+        let subscribers = 0
+        let active = 0
+        for (const entry of entries.values()) {
+          subscribers += entry.handles.size
+          if (!entry.suspended) active += 1
+        }
+        clientPerf.report('feed.close', {
+          closeCode: typeof closeEvent?.code === 'number' ? closeEvent.code : 0,
+          reason: typeof closeEvent?.reason === 'string' ? closeEvent.reason : '',
+          wasClean: closeEvent?.wasClean === true,
+          aliveMs: openedAtMs === 0 ? 0 : Math.round(performance.now() - openedAtMs),
+          sinceRecvMs: lastRecvAtMs === 0 ? -1 : Date.now() - lastRecvAtMs,
+          sinceSendMs: lastSendAtMs === 0 ? -1 : Date.now() - lastSendAtMs,
+          subs: entries.size,
+          active,
+          subscribers,
+          channels: channelDistribution(),
+          bufferedPeak,
+          failures,
+          retryPending: entries.size > 0,
+        })
+        openedAtMs = 0
+        firstFramePending = false
+        bufferedPeak = 0
+      }
       // Name the sessions whose frames just stopped (live, non-suspended
       // entries) BEFORE marking `dropped`: the presence consumer turns these
       // into「恢复中…正在重新连接」marks, cleared by the next open/frame.

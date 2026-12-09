@@ -18,6 +18,7 @@ import type { SidebarStore } from '../state.ts'
 import { BottomDockToggle } from '../Sidebar.tsx'
 import { useSessionPhase } from '../session-phase.ts'
 import { useRightPanelOpen } from './right-panel-open.ts'
+import { clientPerf } from '../perf-probe.ts'
 import css from '../sidebar.module.css'
 
 /** 按钮尺寸与宿主展开按钮一致（28px），间距 8px。 */
@@ -126,6 +127,21 @@ function slotOccupiedByRect(cx: number, cy: number): boolean {
  * @returns 视口坐标下的 top/left。
  */
 function measure(): { top: number; left: number } {
+  // ⚠ 只加计时与调用次数：500ms 周期、重测逻辑、返回坐标全部保持原样。
+  if (!clientPerf.enabled) return measureUninstrumented()
+  const startedAt = performance.now()
+  const position = measureUninstrumented()
+  clientPerf.count('dock.measure.calls')
+  clientPerf.span('dock.measure', performance.now() - startedAt, {
+    // The 5-point hit test is the expensive half; how far it walked left is
+    // the signal that the host's corner cluster got crowded.
+    fallback: position.left <= 4,
+  })
+  return position
+}
+
+/** {@link measure} without instrumentation（行为完全相同，便于埋点包裹）。 */
+function measureUninstrumented(): { top: number; left: number } {
   const anchor = document.querySelector('[data-sidebar-right-expand], [data-sidebar-right-toggle]')
   if (anchor === null) return { top: 8, left: window.innerWidth - BUTTON_SIZE - GAP - 8 }
   const rect = anchor.getBoundingClientRect()

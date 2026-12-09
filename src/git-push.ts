@@ -66,6 +66,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { WebSocket } from 'ws'
 import { invalidateGitCache } from './git-cache.ts'
 import { isRemoteWorkspaceCwd } from './git.ts'
+import { perf } from './perf-probe.ts'
 import { resolveTarget } from './path-security.ts'
 
 /** How long a burst of filesystem events is folded into a single notice. */
@@ -349,6 +350,7 @@ export function createGitWatchHub(warn: GitWatchWarn): GitWatchHub {
       entry.timer = undefined
       if (entries.get(key) !== entry) return
       entry.firedAt = Date.now()
+      const perfStartedAt = perf.enabled ? performance.now() : 0
       // The re-pull this notice triggers must not be answered from a
       // cache level computed before the change — the same cache rule
       // every mutation and push surface of the plugin follows.
@@ -356,11 +358,27 @@ export function createGitWatchHub(warn: GitWatchWarn): GitWatchHub {
       // Consume the burst's collected paths: an overflowed (`undefined`)
       // or empty set fires paths-less, the "something moved" shape. The
       // window resets either way — the next burst collects afresh.
+      const pathsDropped = entry.paths === undefined
       const paths = entry.paths !== undefined && entry.paths.size > 0 ? [...entry.paths] : undefined
       entry.paths = new Set()
+      // Diagnostics: one span per fired notice — the watcher count the
+      // checkout holds, how many subscriptions actually received a frame, the
+      // worktree the notice names, and whether the paths list overflowed.
+      let frames = 0
       for (const subscription of subscriptions) {
         const spelling = subscription.spellingOf(key)
-        if (spelling !== undefined) subscription.send(paths === undefined ? { kind: 'git', worktree: spelling } : { kind: 'git', worktree: spelling, paths })
+        if (spelling === undefined) continue
+        subscription.send(paths === undefined ? { kind: 'git', worktree: spelling } : { kind: 'git', worktree: spelling, paths })
+        frames += 1
+      }
+      if (perf.enabled) {
+        perf.span('git.notice', performance.now() - perfStartedAt, {
+          worktree: key,
+          watchers: entry.watchers.length,
+          frames,
+          paths: paths === undefined ? 0 : paths.length,
+          pathsDropped,
+        })
       }
     }, wait)
     // A pending notice must never hold the host process open.
