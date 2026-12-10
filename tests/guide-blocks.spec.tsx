@@ -185,6 +185,8 @@ function fakeService(options: ServiceOptions = {}): {
 interface CtxOptions {
   mounted?: string | undefined
   openTab?: (kind: string, options?: unknown) => void
+  /** 宿主注册表差集假体：`guide()` 返回的宿主条目（guide-host-entries.ts 读）。 */
+  hostTabs?: Array<{ kind: string; title: () => string; icon?: unknown }>
 }
 
 /** 最小 ctx 假体：sidebarRight（mounted + openTab），无快捷键目录（静态键帽回退）。 */
@@ -196,8 +198,13 @@ function makeCtx(options: CtxOptions = {}): Context {
     },
     ...(options.openTab !== undefined ? { openTab: options.openTab } : {}),
   }
+  // 宿主注册表 face（guide-host-entries.ts 的数据源）：只给 `guide()`（订阅
+  // 面缺席即「不可订阅」分支，重渲染由用例手动 service.notify / 重新注册驱动）。
+  const sidebarRightTabs = options.hostTabs === undefined
+    ? undefined
+    : { guide: (): unknown[] => options.hostTabs!.map(entry => ({ id: `${entry.kind}:entry`, order: 100, ...entry })) }
   return {
-    get: (name: string) => (name === 'sidebarRight' ? sidebarRight : undefined),
+    get: (name: string) => (name === 'sidebarRight' ? sidebarRight : name === 'sidebarRightTabs' ? sidebarRightTabs : undefined),
   } as unknown as Context
 }
 
@@ -358,6 +365,70 @@ describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
     await flush()
     clickTile('terminal')
     expect(hostOpenTab).toHaveBeenCalledWith('terminal', {})
+  })
+
+  it('宿主注册表差集入口：registry 没有的 kind 进「更多」块（排在自有入口之后），点击走宿主 openTab', async () => {
+    mountGuide()
+    const { service } = fakeService()
+    const hostOpenTab = vi.fn()
+    let dispose: () => void = () => {}
+    act(() => {
+      dispose = registerGuideBlocks(
+        makeCtx({
+          mounted: 's1',
+          openTab: hostOpenTab,
+          hostTabs: [{ kind: 'browser', title: () => 'Browser' }, { kind: 'schedule', title: () => 'Schedule' }],
+        }),
+        service,
+      )
+    })
+    disposers.push(dispose)
+    await flush()
+    // 差集 kind 不在 GUIDE_GROUP_DEFAULTS：天然落「更多」，且排在插件未知 kind
+    // （dsh-context）之后——差集是「晚到的客人」，缺省顺序口径稳定。
+    expect(tileKindsOf('overflow')).toEqual(['dsh-context', 'browser', 'schedule'])
+    // 有在屏会话：点击走宿主 sidebarRight.openTab(kind, {})（打开路径真实可用）。
+    clickTile('browser')
+    expect(hostOpenTab).toHaveBeenCalledWith('browser', {})
+    // 快捷键宿主差集条目不落任何已知组（quickstart 等组不受影响）。
+    expect(tileKindsOf('quickstart')).not.toContain('browser')
+  })
+
+  it('宿主差集与 registry 同 kind：以 registry 为准，绝不出两份', async () => {
+    mountGuide()
+    const { service } = fakeService()
+    let dispose: () => void = () => {}
+    act(() => {
+      dispose = registerGuideBlocks(
+        // terminal/files 已被插件合成 tile 覆盖（默认组在 quickstart）；
+        // dsh-context 是插件 registry 的外部 kind——宿主同名条目全部被跳过。
+        makeCtx({
+          hostTabs: [{ kind: 'terminal', title: () => 'Host terminal' }, { kind: 'files', title: () => 'Host files' }, { kind: 'dsh-context', title: () => 'Host context' }],
+        }),
+        service,
+      )
+    })
+    disposers.push(dispose)
+    await flush()
+    const overflow = tileKindsOf('overflow')
+    // registry 优先：同名 kind 各只出现一次，且 tile 是插件的（不是宿主的）。
+    expect(overflow.filter(kind => kind === 'dsh-context')).toEqual(['dsh-context'])
+    expect(tileKindsOf('quickstart').filter(kind => kind === 'terminal')).toEqual(['terminal'])
+    expect(tileKindsOf('quickstart').filter(kind => kind === 'files')).toEqual(['files'])
+    // 合成 terminal tile 的文案仍是插件的（静态 Ctrl+` 键帽在），不是宿主那条。
+    expect(document.querySelector('div[data-dsh-guide-blocks] [data-dsh-guide-tile="terminal"]')?.textContent).not.toContain('Host terminal')
+  })
+
+  it('宿主注册表缺席（旧宿主/更早版本）：无差集入口，「更多」块维持现状零差异', async () => {
+    mountGuide()
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    // makeCtx 不给 sidebarRightTabs → 收集器降级空差集：更多块空态不变。
+    expect(tileKindsOf('overflow')).toEqual([])
+    expect(document.querySelector('div[data-dsh-guide-blocks] [data-dsh-guide-empty="overflow"]')).not.toBeNull()
   })
 
   it('guide 可见过滤：禁用/bottomOnly/hidden/editor 不出 tile，注册表翻转后同一 portal 内实时跟随', async () => {
@@ -1053,6 +1124,40 @@ describe('guide 分组（块顺序 + 组内入口顺序拖动 + 坏数据回退�
     await flushMicrotasks()
     expect(blockIdOrder()).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
     expect(wire.updates).toHaveLength(0)
+  })
+
+  it('宿主差集 kind 拖入其他组（持久化语义沿用）：落组 + 显式归属写入，刷新后归属仍在', async () => {
+    mountGuide()
+    const { service, notify } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => {
+      dispose = registerGuideBlocks(
+        makeCtx({ hostTabs: [{ kind: 'browser', title: () => 'Browser' }] }),
+        service,
+      )
+    })
+    disposers.push(dispose)
+    await flush()
+    // 差集 kind 缺省落「更多」（KNOWN_TABS 无外部 kind → 组内只有 browser）。
+    expect(tileKindsOf('overflow')).toEqual(['browser'])
+    // 鼠标拖 browser 到 quickstart 块（阈值拾起 + 块上松手落组）。
+    const tile = tileEl('browser')
+    act(() => { tile.dispatchEvent(pointerEvent('pointerdown', { clientX: 10, clientY: 10 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointermove', { clientX: 40, clientY: 40 })) })
+    const target = blockEl('quickstart')
+    stubRect(target, { top: 0, bottom: 200, left: 0, right: 400 })
+    act(() => { target.dispatchEvent(pointerEvent('pointermove', { clientX: 60, clientY: 100 })) })
+    act(() => { target.dispatchEvent(pointerEvent('pointerup', { clientX: 60, clientY: 100 })) })
+    await flushMicrotasks()
+    expect(tileKindsOf('quickstart')).toContain('browser')
+    expect(tileKindsOf('overflow')).not.toContain('browser')
+    // 持久化带显式归属（拖回默认组也写显式值的同一条契约）。
+    const lastPatch = wire.updates.at(-1)?.['pluginSettings'] as { guideGroups?: { assignments?: Record<string, string> } } | undefined
+    expect(lastPatch?.guideGroups?.assignments?.browser).toBe('quickstart')
+    // 注册表再通知（宿主条目仍在）后归属不变——kindOrders/assignments 裁决。
+    act(() => { notify() })
+    await flush()
+    expect(tileKindsOf('quickstart')).toContain('browser')
   })
 
   /**

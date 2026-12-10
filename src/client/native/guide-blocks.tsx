@@ -26,8 +26,10 @@
  * - `workbench`「工坊」: git changes, tasks, commands;
  * - `atlas`「万象」: side chat, history, webview pages, settings;
  * - `overflow`「更多」: every kind outside {@link GUIDE_GROUP_DEFAULTS} —
- *   external plugins' kinds (e.g. `dsh-context`) and any builtin the defaults
- *   do not name. Known kinds click through `openStartLink` (the hero row's
+ *   external plugins' kinds (e.g. `dsh-context`), any builtin the defaults
+ *   do not name, and the HOST registry's difference set (host-native or
+ *   third-party guide entries the plugin registry does not know —
+ *   `collectHostGuideTiles`, appended after the plugin's own kinds). Known kinds click through `openStartLink` (the hero row's
  *   exact open paths) — EXCEPT `settings`, which is deliberately not mapped
  *   there: this guide's「设置」door means the plugin's OWN settings page, so it
  *   takes the same service branch as unknown/external kinds
@@ -102,6 +104,7 @@ import {
 } from './guide-groups.ts'
 import type { BetterSidebarService, TabDescriptor } from '../service.ts'
 import { openStartLink, terminalShortcutKeys } from '../sidebar/start-links.tsx'
+import { collectHostGuideTiles, subscribeHostGuide } from './guide-host-entries.ts'
 import css from './guide-blocks.module.css'
 
 /** The descriptor whose page identity is the `files`-kind takeover. */
@@ -442,8 +445,12 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
   useEffect(() => {
     const offRegistry = service.subscribe(bump)
     const offPrefs = service.subscribeState(bump)
-    return () => { offRegistry(); offPrefs() }
-  }, [service, bump])
+    // 宿主注册表变更（宿主原生 / 其他插件的 tab 类型晚注册或卸载）也重渲染：
+    // 「更多」块的差集入口与宿主 Guide 保持同进同出。服务缺席时是 undefined
+    // （旧宿主 / 更早版本没有这份面），按可缺省处理——见 guide-host-entries.ts。
+    const offHost = subscribeHostGuide(ctx, bump)
+    return () => { offRegistry(); offPrefs(); offHost?.() }
+  }, [ctx, service, bump])
 
   // The persisted layout: read once after mount; any failure (route rejected,
   // malformed blob) silently keeps the default layout — the start page must
@@ -579,7 +586,18 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
   const synthesized = terminalTile(ctx, service)
   const tileByKind = new Map<string, GuideTile>([[TERMINAL_KIND, synthesized]])
   for (const tile of registryTiles) tileByKind.set(tile.kind, tile)
-  const members = guideGroupMembers(groups, [TERMINAL_KIND, ...registryTiles.map(tile => tile.kind)])
+  // 宿主注册表差集（宿主原生 / 其他插件注册、而插件 registry 没有的 guide
+  // 入口）：收集器按 knownKinds 过滤（registry 优先，同名 kind 绝不出两份），
+  // 落组走 guideGroupOf 的天然兜底——差集 kind 不进 GUIDE_GROUP_DEFAULTS，
+  // 自动落「更多」；成员顺序里排在自有入口之后（宿主类型是晚到的客人，缺省
+  // 顺序口径稳定：自有入口在前、差集按宿主 order 在后），拖过之后的顺序仍由
+  // kindOrders 裁决（guideOrderedKinds），持久化三段语义不变。
+  const hostTiles = collectHostGuideTiles(ctx, new Set(tileByKind.keys()))
+  for (const tile of hostTiles) tileByKind.set(tile.kind, tile)
+  const members = guideGroupMembers(
+    groups,
+    [TERMINAL_KIND, ...registryTiles.map(tile => tile.kind), ...hostTiles.map(tile => tile.kind)],
+  )
   const kindLists = {} as Record<GuideGroupId, string[]>
   for (const id of GUIDE_GROUP_ORDER) {
     kindLists[id] = guideOrderedKinds(groups, id, members[id])
