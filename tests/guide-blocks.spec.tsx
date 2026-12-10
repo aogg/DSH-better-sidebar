@@ -107,7 +107,7 @@ afterEach(() => {
 })
 
 /** 假宿主 guide 根：罗盘 hero span + 一个宿主入口 cell（`>div` 内含 guide entry 槽）。 */
-function mountGuide(): { root: HTMLDivElement; entryCell: HTMLDivElement; compass: HTMLSpanElement } {
+function mountGuide(options: { moreCard?: boolean } = {}): { root: HTMLDivElement; entryCell: HTMLDivElement; compass: HTMLSpanElement; moreCard?: HTMLDivElement } {
   const root = document.createElement('div')
   root.setAttribute('data-sidebar-right-guide', '')
   root.setAttribute('data-dsh-test-slot', '')
@@ -120,8 +120,22 @@ function mountGuide(): { root: HTMLDivElement; entryCell: HTMLDivElement; compas
   entry.textContent = 'host guide entry'
   entryCell.appendChild(entry)
   root.append(compass, entryCell)
+  // 宿主「更多工具」卡假体：guide 根直连 div 内含唯一 menu 语义按钮
+  // （aria-haspopup + aria-expanded，入口胶囊按钮没有这两个属性）。
+  let moreCard: HTMLDivElement | undefined
+  if (options.moreCard === true) {
+    moreCard = document.createElement('div')
+    const trigger = document.createElement('button')
+    trigger.type = 'button'
+    trigger.setAttribute('aria-haspopup', 'menu')
+    trigger.setAttribute('aria-expanded', 'false')
+    trigger.setAttribute('data-fake-more-trigger', '')
+    trigger.textContent = '更多工具'
+    moreCard.appendChild(trigger)
+    root.appendChild(moreCard)
+  }
   document.body.appendChild(root)
-  return { root, entryCell, compass }
+  return { root, entryCell, compass, moreCard }
 }
 
 /** 函数图标假体（ReactNode 图标会被丢弃，函数图标才渲染——native 注册的 guideIconOf 同款）。 */
@@ -187,6 +201,14 @@ interface CtxOptions {
   openTab?: (kind: string, options?: unknown) => void
   /** 宿主注册表差集假体：`guide()` 返回的宿主条目（guide-host-entries.ts 读）。 */
   hostTabs?: Array<{ kind: string; title: () => string; icon?: unknown }>
+  /**
+   * 宿主「更多工具」假体：`'registered'` = actions slot 在册（标准词典 +
+   * pluginNavigation/uiWorkspace 齐备），`'registered-no-nav'` = 在册但无
+   * pluginNavigation，省略 = slot 未在册（rc.2 形态，零差异）。
+   */
+  moreTools?: 'registered' | 'registered-no-nav'
+  /** 创建插件的 startSession 间谍（moreTools 在场时可注入断言）。 */
+  createSession?: (workspaceId?: unknown, options?: unknown) => void
 }
 
 /** 最小 ctx 假体：sidebarRight（mounted + openTab），无快捷键目录（静态键帽回退）。 */
@@ -203,8 +225,34 @@ function makeCtx(options: CtxOptions = {}): Context {
   const sidebarRightTabs = options.hostTabs === undefined
     ? undefined
     : { guide: (): unknown[] => options.hostTabs!.map(entry => ({ id: `${entry.kind}:entry`, order: 100, ...entry })) }
+  // 宿主「更多工具」face（guide-more-tools.ts 的数据源）：entriesOfSlot 按
+  // 假体回答在册数；词典/导航/工作区服务按假体给真形（tile 动作可真实触发）。
+  const slots = options.moreTools === undefined
+    ? undefined
+    : {
+      entriesOfSlot: (key: string) => (key === 'sidebar.right.tab.guide.actions' ? [{}] : []),
+      subscribe: (_key: string, _fn: () => void) => () => {},
+    }
+  const locale = options.moreTools === undefined
+    ? undefined
+    : { bind: (ns: string) => (key: string) => {
+        if (ns !== 'entryCustomization') return key
+        return { install: '浏览更多插件', create: '创建你的插件', 'createPrompt.rightbar': '创建一个带右侧栏入口的 DSH 插件。' }[key] ?? key
+      } }
+  const pluginNavigation = options.moreTools === 'registered' ? { openList: options.openTab ?? (() => {}) } : undefined
+  const uiWorkspace = options.moreTools !== undefined
+    ? { startSession: options.createSession ?? (() => {}) }
+    : undefined
   return {
-    get: (name: string) => (name === 'sidebarRight' ? sidebarRight : name === 'sidebarRightTabs' ? sidebarRightTabs : undefined),
+    get: (name: string) => {
+      if (name === 'sidebarRight') return sidebarRight
+      if (name === 'sidebarRightTabs') return sidebarRightTabs
+      if (name === 'slots') return slots
+      if (name === 'locale') return locale
+      if (name === 'pluginNavigation') return pluginNavigation
+      if (name === 'uiWorkspace') return uiWorkspace
+      return undefined
+    },
   } as unknown as Context
 }
 
@@ -429,6 +477,75 @@ describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
     // makeCtx 不给 sidebarRightTabs → 收集器降级空差集：更多块空态不变。
     expect(tileKindsOf('overflow')).toEqual([])
     expect(document.querySelector('div[data-dsh-guide-blocks] [data-dsh-guide-empty="overflow"]')).not.toBeNull()
+  })
+
+  it('宿主「更多工具」合并：卡片条目进「更多」块，宿主卡被打标记隐藏，点击走宿主真实动作', async () => {
+    const { moreCard } = mountGuide({ moreCard: true })
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    const hostOpenList = vi.fn()
+    let dispose: () => void = () => {}
+    act(() => {
+      dispose = registerGuideBlocks(
+        makeCtx({ mounted: 's1', openTab: hostOpenList, moreTools: 'registered' }),
+        service,
+      )
+    })
+    disposers.push(dispose)
+    await flush()
+    // 两条 tile 进「更多」块（KNOWN_TABS 无外部 kind → 组内只有这两条），空态消失。
+    expect(tileKindsOf('overflow')).toEqual(['more-plugins', 'more-create'])
+    expect(document.querySelector('div[data-dsh-guide-blocks] [data-dsh-guide-empty="overflow"]')).toBeNull()
+    // 宿主卡被标记隐藏（注入 CSS 按 data-dsh-guide-more-merged 隐藏），节点仍在 DOM。
+    expect(moreCard?.getAttribute('data-dsh-guide-more-merged')).toBe('')
+    // 点击「插件浏览」tile：转发宿主真实动作（假体里 openList 即 openTab 间谍）。
+    clickTile('more-plugins')
+    expect(hostOpenList).toHaveBeenCalledTimes(1)
+  })
+
+  it('宿主「更多工具」条目门控：无 pluginNavigation 只出「创建插件」；创建动作带预设与提示词', async () => {
+    mountGuide({ moreCard: true })
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    const startSession = vi.fn()
+    let dispose: () => void = () => {}
+    act(() => {
+      dispose = registerGuideBlocks(
+        makeCtx({ mounted: 's1', moreTools: 'registered-no-nav', createSession: startSession }),
+        service,
+      )
+    })
+    disposers.push(dispose)
+    await flush()
+    expect(tileKindsOf('overflow')).toEqual(['more-create'])
+    clickTile('more-create')
+    expect(startSession).toHaveBeenCalledWith(undefined, {
+      agentPreset: 'cordis',
+      prompt: '创建一个带右侧栏入口的 DSH 插件。',
+      whenDraftExists: 'append',
+    })
+  })
+
+  it('合并未激活（slot 未在册，rc.2 形态）：即使宿主卡形节点存在也不打标记、不出 tile（零差异）', async () => {
+    const { moreCard } = mountGuide({ moreCard: true })
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(tileKindsOf('overflow')).toEqual([])
+    expect(moreCard?.hasAttribute('data-dsh-guide-more-merged')).toBe(false)
+  })
+
+  it('停用（dispose）后还原：宿主卡的合并标记被摘掉', async () => {
+    const { moreCard } = mountGuide({ moreCard: true })
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => {
+      dispose = registerGuideBlocks(makeCtx({ mounted: 's1', moreTools: 'registered' }), service)
+    })
+    await flush()
+    expect(moreCard?.getAttribute('data-dsh-guide-more-merged')).toBe('')
+    act(() => { dispose() })
+    expect(moreCard?.hasAttribute('data-dsh-guide-more-merged')).toBe(false)
   })
 
   it('guide 可见过滤：禁用/bottomOnly/hidden/editor 不出 tile，注册表翻转后同一 portal 内实时跟随', async () => {

@@ -27,9 +27,11 @@
  * - `atlas`「万象」: side chat, history, webview pages, settings;
  * - `overflow`「更多」: every kind outside {@link GUIDE_GROUP_DEFAULTS} —
  *   external plugins' kinds (e.g. `dsh-context`), any builtin the defaults
- *   do not name, and the HOST registry's difference set (host-native or
+ *   do not name, the HOST registry's difference set (host-native or
  *   third-party guide entries the plugin registry does not know —
- *   `collectHostGuideTiles`, appended after the plugin's own kinds). Known kinds click through `openStartLink` (the hero row's
+ *   `collectHostGuideTiles`), and the host「更多工具」card's entries
+ *   (`collectGuideMoreTiles` — the rows forwarded to the host's own actions,
+ *   the host card itself hidden while merged, see guide-more-tools.ts). Known kinds click through `openStartLink` (the hero row's
  *   exact open paths) — EXCEPT `settings`, which is deliberately not mapped
  *   there: this guide's「设置」door means the plugin's OWN settings page, so it
  *   takes the same service branch as unknown/external kinds
@@ -62,8 +64,12 @@
  *   strip-compression.ts / start-links.tsx). A host rename makes the injected
  *   hide-rule stop matching and the portal render below the stock list —
  *   a harmless degrade, never a broken page.
- * - the hide rule is the ONLY injected CSS (one tagged `data-dsh-guide-blocks`
- *   style in `document.head`), and `:has()` is an enhancement: without it the
+ * - the injected CSS is ONE tagged `data-dsh-guide-blocks` style in
+ *   `document.head` with two rules: the host entry-cell hide rule and the
+ *   「更多工具」merge rule (hides the host card by our OWN
+ *   `data-dsh-guide-more-merged` attribute — set only while the merge is
+ *   active and the card is uniquely identified, removed otherwise/by dispose).
+ *   `:has()` is an enhancement: without it the
  *   rule never matches and the stock entry list stays visible under the
  *   blocks — duplicates, but nothing broken.
  * - every guide root gets its own portal root (a Map keyed by the root
@@ -105,6 +111,7 @@ import {
 import type { BetterSidebarService, TabDescriptor } from '../service.ts'
 import { openStartLink, terminalShortcutKeys } from '../sidebar/start-links.tsx'
 import { collectHostGuideTiles, subscribeHostGuide } from './guide-host-entries.ts'
+import { collectGuideMoreTiles, guideMoreTileIcon, guideMoreToolsActive, subscribeGuideMoreTools } from './guide-more-tools.ts'
 import css from './guide-blocks.module.css'
 
 /** The descriptor whose page identity is the `files`-kind takeover. */
@@ -449,7 +456,10 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
     // 「更多」块的差集入口与宿主 Guide 保持同进同出。服务缺席时是 undefined
     // （旧宿主 / 更早版本没有这份面），按可缺省处理——见 guide-host-entries.ts。
     const offHost = subscribeHostGuide(ctx, bump)
-    return () => { offRegistry(); offPrefs(); offHost?.() }
+    // 宿主「更多工具」actions slot 的注册变更（entry-customization 装载/卸载）
+    // 同样重渲染——差集 tile 的有无跟随该 slot。可缺省（guide-more-tools.ts）。
+    const offMore = subscribeGuideMoreTools(ctx, bump)
+    return () => { offRegistry(); offPrefs(); offHost?.(); offMore?.() }
   }, [ctx, service, bump])
 
   // The persisted layout: read once after mount; any failure (route rejected,
@@ -594,9 +604,27 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
   // kindOrders 裁决（guideOrderedKinds），持久化三段语义不变。
   const hostTiles = collectHostGuideTiles(ctx, new Set(tileByKind.keys()))
   for (const tile of hostTiles) tileByKind.set(tile.kind, tile)
+  // 宿主「更多工具」卡片条目（插件浏览 / 创建插件）：动作直呼宿主公开服务，
+  // 与宿主行逐字对齐（见 guide-more-tools.ts）。tile 缺省落「更多」，排在
+  // 差集之后（同属「宿主有、插件没有」的晚到客人，顺序口径稳定）。
+  const moreTiles = collectGuideMoreTiles(ctx)
+  for (const tile of moreTiles) {
+    const icon = guideMoreTileIcon(tile.kind)
+    tileByKind.set(tile.kind, {
+      kind: tile.kind,
+      label: tile.label,
+      ...(icon !== undefined ? { icon } : {}),
+      open: tile.open,
+    })
+  }
   const members = guideGroupMembers(
     groups,
-    [TERMINAL_KIND, ...registryTiles.map(tile => tile.kind), ...hostTiles.map(tile => tile.kind)],
+    [
+      TERMINAL_KIND,
+      ...registryTiles.map(tile => tile.kind),
+      ...hostTiles.map(tile => tile.kind),
+      ...moreTiles.map(tile => tile.kind),
+    ],
   )
   const kindLists = {} as Record<GuideGroupId, string[]>
   for (const id of GUIDE_GROUP_ORDER) {
@@ -723,7 +751,52 @@ class GuideBlocksBoundary extends Component<{ onCrash: (error: unknown) => void;
  */
 const GUIDE_BLOCKS_CSS = `
 [data-sidebar-right-guide] > div:has([data-slot='sidebar.right.tab.guide.entry']) { display: none; }
+[data-sidebar-right-guide] [data-dsh-guide-more-merged] { display: none; }
 `
+
+/**
+ * The host「更多工具」card's trigger: the ONLY button in the guide root with
+ * menu semantics (the entry capsules' buttons carry no aria-haspopup, and the
+ * open menu's rows portal to document.body, outside this root). Returns the
+ * candidate list — the caller merges only when exactly one exists.
+ * @param guideRoot - the host guide root element.
+ * @returns trigger buttons outside the plugin's own portal containers.
+ */
+function moreMenuTriggersOf(guideRoot: HTMLElement): Element[] {
+  return [...guideRoot.querySelectorAll('button[aria-haspopup="menu"][aria-expanded]')]
+    .filter(node => node.closest('[data-dsh-guide-blocks-host]') === null)
+}
+
+/** 最深到 guide 根直连子节点的上溯（宿主卡的包裹层 = 触发按钮的宿主侧挂点）。 */
+function wrapperUnderGuideRoot(node: Element, guideRoot: HTMLElement): Element | undefined {
+  let current: Element | null = node
+  while (current !== null && current.parentElement !== guideRoot) current = current.parentElement
+  return current !== null && current.parentElement === guideRoot ? current : undefined
+}
+
+/**
+ * 宿主「更多工具」卡的隐藏/还原（合并激活 ↔ 结构识别）。识别口径：guide 根内
+ * 唯一的 `button[aria-haspopup="menu"][aria-expanded]` 且不在插件自己的 portal
+ * 容器里；命中唯一才给其宿主侧包裹节点打 `data-dsh-guide-more-merged` 标记
+ * （注入 CSS 按标记隐藏），不唯一或合并未激活就摘掉标记还原——React 管的节点
+ * 不搬不动，属性是宿主不管理的额外键，宿主重渲染不会抹掉它，识别不到时
+ * **零动作**（旧宿主没有这张卡，查询为空，天然零差异）。
+ * @param guideRoot - 宿主 guide 根。
+ * @param ctx - 客户端上下文（合并激活判定：slot 在册 + 至少一个可触发条目）。
+ */
+function syncMoreToolsMerge(guideRoot: HTMLElement, ctx: Context): void {
+  const triggers = moreMenuTriggersOf(guideRoot)
+  const activate = triggers.length === 1 && guideMoreToolsActive(ctx)
+  if (activate) {
+    const wrapper = wrapperUnderGuideRoot(triggers[0]!, guideRoot)
+    if (wrapper !== undefined) wrapper.setAttribute('data-dsh-guide-more-merged', '')
+    return
+  }
+  // 识别不到（旧宿主/结构变更）或合并未激活：摘掉自己打的标记还原宿主卡。
+  for (const node of guideRoot.querySelectorAll('[data-dsh-guide-more-merged]')) {
+    node.removeAttribute('data-dsh-guide-more-merged')
+  }
+}
 
 /**
  * Register the guide grouped blocks: watch the document for
@@ -773,6 +846,11 @@ export function registerGuideBlocks(ctx: Context, service: BetterSidebarService)
 
   const unmountAll = (): void => {
     for (const rootElement of [...portals.keys()]) unmountPortal(rootElement)
+    // 合并还原：摘掉自己打的宿主卡标记（标记节点可能仍在文档里——guide 根
+    // 没被卸载、只有插件停用的情形），宿主卡回到原样。
+    for (const node of doc.querySelectorAll('[data-dsh-guide-more-merged]')) {
+      node.removeAttribute('data-dsh-guide-more-merged')
+    }
   }
 
   const sync = (): void => {
@@ -814,6 +892,11 @@ export function registerGuideBlocks(ctx: Context, service: BetterSidebarService)
       root.render(createElement(GuideBlocksBoundary, { onCrash: () => removeStyle() },
         createElement(GuideBlocks, { ctx, service })))
       portals.set(rootElement, root)
+    }
+    // 宿主「更多工具」卡的隐藏/还原：只对还挂着 portal 的根做（分块渲染崩溃
+    // 的根已走 boundary 还原流程，不再合并），识别不到即零动作。
+    for (const rootElement of guideRoots) {
+      if (portals.has(rootElement)) syncMoreToolsMerge(rootElement, ctx)
     }
   }
 
