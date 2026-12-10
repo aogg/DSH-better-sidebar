@@ -83,6 +83,7 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
+import { pointerMenuAnchor } from './menu-anchor.ts'
 import {
   Button, IconArchiveOutlineRegular, IconChevronRightOutlineRegular, IconClockOutlineRegular, IconCloseFillRegular, IconCloseOutlineRegular, IconCodeOutlineRegular, IconCopyOutlineRegular,
   IconDownloadOutlineRegular,
@@ -3257,7 +3258,7 @@ export function FileTree(props: {
         portal
         compact
         align="start"
-        getAnchorRect={() => (rowMenu === null ? null : new DOMRect(rowMenu.x, rowMenu.y, 0, 0))}
+        {...pointerMenuAnchor(rowMenu)}
         anchor={<span />}
       />
 

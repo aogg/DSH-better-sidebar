@@ -198,12 +198,17 @@ export interface TasksModelInput {
   expandedGroups?: ReadonlySet<string>
 }
 
-/** Human label of one catalog child (the classic rule). */
+/**
+ * Human label of one catalog child (the classic rule). 0.2.2-alpha.3 added
+ * the creator-unique `name` path: it falls BETWEEN the creation label and
+ * the session title, so a label-less child shows its agent name instead of
+ * a bare session id.
+ */
 function childLabel(
   entry: SidebarSubagentCatalogEntry,
   summary: SidebarSessionSummary | undefined,
 ): string {
-  return entry.label ?? summary?.displayTitle ?? entry.id
+  return entry.label ?? entry.name ?? summary?.displayTitle ?? entry.id
 }
 
 /**

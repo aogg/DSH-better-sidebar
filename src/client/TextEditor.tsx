@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import clsx from 'clsx'
+import { pointerMenuAnchor } from './menu-anchor.ts'
 import { Compartment, EditorState } from '@codemirror/state'
 import { EditorView as CodeMirrorView, keymap, lineNumbers } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
@@ -1237,7 +1238,7 @@ export function TextEditor(props: FileViewerProps) {
         portal
         compact
         align="start"
-        getAnchorRect={() => (gutterMenu === null ? null : new DOMRect(gutterMenu.x, gutterMenu.y, 0, 0))}
+        {...pointerMenuAnchor(gutterMenu)}
         anchor={<span />}
       />
     </>

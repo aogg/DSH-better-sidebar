@@ -40,6 +40,7 @@ import {
   IconPlusOutlineRegular, IconSparkleRegular, IconTrashOutlineRegular, Menu, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Context } from '../../context-types.ts'
+import { pointerMenuAnchor } from '../menu-anchor.ts'
 import type { GitLineCounts, GitLogEntry, GitStatusEntry, GitStatusResult, GitWorktree, SessionScope } from '../api.ts'
 import { api, SidebarApiError } from '../api.ts'
 import { builtinFileIcon, builtinFolderIcon } from '../file-icons.tsx'
@@ -1602,7 +1603,7 @@ export const GitLens = forwardRef<LensControl, GitLensProps>(function GitLens(pr
         portal
         compact
         align="start"
-        getAnchorRect={() => (fileMenu === null ? null : new DOMRect(fileMenu.x, fileMenu.y, 0, 0))}
+        {...pointerMenuAnchor(fileMenu)}
         anchor={<span />}
       />
 
@@ -1660,7 +1661,7 @@ export const GitLens = forwardRef<LensControl, GitLensProps>(function GitLens(pr
         portal
         compact
         align="start"
-        getAnchorRect={() => (historyMenu === null ? null : new DOMRect(historyMenu.x, historyMenu.y, 0, 0))}
+        {...pointerMenuAnchor(historyMenu)}
         anchor={<span />}
       />
 

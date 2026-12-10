@@ -19,7 +19,7 @@ import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer } from 'ws'
 import { parse as parseYaml } from 'yaml'
-import type { Context, SidebarHttpRequest, SidebarSessionEvent, SidebarSettingsService } from './context-types.ts'
+import type { Context, SidebarHttpRequest, SidebarSessionEvent, SidebarSettingsService, SidebarWebRuntime } from './context-types.ts'
 import {
   Config,
   resolveSidebarConfig,
@@ -175,8 +175,36 @@ function commandsUsername(): string {
   }
 }
 
-/** Services required before mounting: the webserver routes, the session store, the web runtime's trusted hosts, and the tool registry. */
-export const inject = ['webServer', 'sessions', 'webRuntime', 'tools']
+/**
+ * Services required before mounting: the webserver routes, the session store,
+ * and the tool registry. `webRuntime` / `webStartup` deliberately NOT listed:
+ * DSH 0.2.1-alpha.1 replaced the `webRuntime` service with `webStartup`
+ * (docs/upgrade-guide/v0.2.1-alpha.1/web-listener-trust-config), so a static
+ * inject of either name parks this plugin forever on the deployment that
+ * lacks it — the trust list is probed lazily per request instead
+ * ({@link trustedHostsOf}).
+ */
+export const inject = ['webServer', 'sessions', 'tools']
+
+/**
+ * The deployment's bind-derived trust list (boot-sampled LAN literals plus
+ * `--trusted-host` authorities), read lazily so both DSH generations work:
+ * 0.2.1-alpha.1+ provides `webStartup`; 0.2.0-rc.x provided `webRuntime`.
+ * Neither is in the static inject (see {@link inject}) — plain `ctx.get`
+ * returns undefined for an unmounted optional service without parking the
+ * fiber. No provider at all yields an empty list, which fails the fence
+ * closed for non-loopback hosts (loopback keeps working — the local case).
+ * Read per request: a replaced list takes effect without a plugin restart.
+ * @param ctx - host plugin context.
+ * @returns the live trust list, or [] when the deployment carries neither service.
+ */
+function trustedHostsOf(ctx: Context): readonly string[] {
+  const startup = ctx.get('webStartup') as SidebarWebRuntime | undefined
+  if (startup !== undefined && Array.isArray(startup.trustedHosts)) return startup.trustedHosts
+  const runtime = ctx.get('webRuntime') as SidebarWebRuntime | undefined
+  if (runtime !== undefined && Array.isArray(runtime.trustedHosts)) return runtime.trustedHosts
+  return []
+}
 
 /** Content types for the media route, by extension. */
 const MEDIA_TYPES: Record<string, string> = {
@@ -1953,7 +1981,7 @@ async function importLegacyPrefs(
 
 /**
  * Plugin body: mount the fenced routes and the sidebar_open push socket.
- * @param ctx - host plugin context (webServer, sessions, webRuntime).
+ * @param ctx - host plugin context (webServer, sessions; the trust list is probed lazily).
  * @param config - deployment-provided limits; the Loader validates against
  * {@link Config} and fills defaults, direct callers get them from
  * {@link resolveSidebarConfig}.
@@ -1978,11 +2006,11 @@ export function apply(ctx: Context, config?: SidebarConfig): void {
   // when a deployment wants one — one line, no caller changes:
   //   installGitDataProvider(() => createIsomorphicGitAdapter())
   configureGitData(resolved.gitDataMode)
-  // The web runtime's bind-derived trust list (boot-sampled LAN literals
-  // plus --trusted-host authorities) — the authoritative source the /api
-  // gateway fence derives its list from. Read per request from the live
-  // service value; a replaced list takes effect without a plugin restart.
-  const fence = (req: SidebarHttpRequest): boolean => isTrustedApiRequest(req, ctx.webRuntime.trustedHosts)
+  // The bind-derived trust list comes from `trustedHostsOf` (above): the
+  // /api gateway fence re-probes the live service value on every request, so
+  // a replaced list takes effect without a plugin restart, and both the
+  // 0.2.0-rc.x (`webRuntime`) and 0.2.1-alpha.1+ (`webStartup`) providers work.
+  const fence = (req: SidebarHttpRequest): boolean => isTrustedApiRequest(req, trustedHostsOf(ctx))
   // The model-facing open-request registry: queues `sidebar_open` requests
   // per session and pushes them to connected sidebar views over the
   // `/sidebar/ws/agent-opens` socket.

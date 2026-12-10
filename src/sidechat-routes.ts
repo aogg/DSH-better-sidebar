@@ -272,6 +272,9 @@ const pendingSnapshots = new Map<string, string>()
  *  projection. A subagent-origin thread never passes through the controller's
  *  fence, so the plugin installs the same seam itself. */
 const threadModelRefs = new Map<string, ModelSelectionRef>()
+/** Threads whose 0.2.2-generation switch-prompt listener is installed (the
+ *  0.2.2 generation has no ref to cache — only the once-per-agent install). */
+const threadSelectionInstalled = new Set<string>()
 
 /** The host model catalog service's structural face (dsh-api-session-controller
  *  is not a plugin peer; only `modelCatalog()` is read, and its shape is
@@ -548,15 +551,38 @@ function brandedSelection(selection: SidechatModelSelection): {
 }
 
 /**
- * Hand the agent the model-selection seam, once per live agent: the ref prompt
- * assembly snapshots and request routing applies. Seeded from the thread's
- * recorded selection, so a resumed thread keeps the model the user picked
- * instead of reverting to the deployment default.
+ * Hand the agent the model-selection seam, once per live agent. TWO
+ * generations, feature-detected on `agent.model`:
+ *
+ * - 0.2.2 generation (upgrade guide v0.2.1-alpha.4 `session-model-selection`):
+ *   the AgentLoop owns a durable `modelSelection` projection exposed as
+ *   `agent.model`; it restores the recorded route — including a fork seed's —
+ *   with `agentOptions` as the fallback, and `ModelSelectionRef` no longer
+ *   exists. The plugin only installs the switch-prompt listener (the new
+ *   one-argument `installModelSelection`; the extra ref argument the 0.2.0
+ *   typings demand is ignored at runtime) and returns undefined — a caller
+ *   then mutates nothing, the log record is the whole switch.
+ * - 0.2.0 generation: the agent-scoped ref is what prompt assembly and
+ *   request routing actually read (the old controller never re-reads the
+ *   projection), so the plugin installs the ref and seeds it from the
+ *   thread's recorded selection — a resumed thread keeps the model the user
+ *   picked instead of reverting to the deployment default.
  * @param agent - the live thread agent.
- * @param childId - thread identity (the ref's key).
- * @returns the installed (or already installed) ref.
+ * @param childId - thread identity (the seam's key).
+ * @returns the installed ref on the 0.2.0 generation; undefined on the 0.2.2
+ *   generation (nothing to mutate — the host owns the selection).
  */
-function ensureModelSelection(agent: Agent, childId: string): ModelSelectionRef {
+function ensureModelSelection(agent: Agent, childId: string): ModelSelectionRef | undefined {
+  const model = (agent as { model?: { current?: unknown } }).model
+  if (model !== undefined && typeof (model as { current?: unknown }).current === 'function') {
+    if (!threadSelectionInstalled.has(childId)) {
+      threadSelectionInstalled.add(childId)
+      // Runtime cast: the 0.2.2 host's `installModelSelection` takes only the
+      // agent context (the ref argument existed on 0.2.0 and is ignored there).
+      ;(installModelSelection as unknown as (agentCtx: typeof agent.ctx) => () => void)(agent.ctx)
+    }
+    return undefined
+  }
   const existing = threadModelRefs.get(childId)
   if (existing !== undefined) return existing
   const selection = selectionOf(agent)
@@ -920,6 +946,7 @@ export function buildSidechatApi(
       const childId = requireString(payload, 'childId')
       pendingSnapshots.delete(childId)
       threadModelRefs.delete(childId)
+      threadSelectionInstalled.delete(childId)
       const dispose = threadDisposers.get(childId)
       if (dispose !== undefined) {
         threadDisposers.delete(childId)
@@ -1039,10 +1066,14 @@ export function buildSidechatApi(
       const selection = await normalizeSelection(ctx, requested)
       const agent = await ensureLiveThread(ctx, childId)
       // The host's own commit shape (`SessionController.selectForNextRequest`):
-      // the durable intent lands in the log, and the agent-scoped ref is what
-      // prompt assembly and request routing read for the NEXT step.
+      // the durable intent lands in the log. The ref is what the 0.2.0
+      // generation's prompt assembly and request routing read for the NEXT
+      // step; the 0.2.2 generation's loop folds `model/selection` from the
+      // log itself, so `ensureModelSelection` returns undefined there and the
+      // durable record alone is the whole switch.
       agent.session.append('model/selection', brandedSelection(selection))
-      ensureModelSelection(agent, childId).current = brandedSelection(selection)
+      const ref = ensureModelSelection(agent, childId)
+      if (ref !== undefined) ref.current = brandedSelection(selection)
       return { accepted: true as const, selection }
     },
   }

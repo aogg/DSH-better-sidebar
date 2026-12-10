@@ -12,6 +12,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import clsx from 'clsx'
+import { pointerMenuAnchor } from './menu-anchor.ts'
 import {
   IconCloseFillRegular, IconCopyOutlineRegular, IconPlusOutlineRegular, Menu, writeClipboard,
 } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -484,7 +485,7 @@ export function TabBar(props: {
           portal
           compact
           align="start"
-          getAnchorRect={() => (tabMenu === null ? null : new DOMRect(tabMenu.x, tabMenu.y, 0, 0))}
+          {...pointerMenuAnchor(tabMenu)}
           anchor={<span />}
         />
       </div>

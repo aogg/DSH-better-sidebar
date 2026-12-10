@@ -50,6 +50,14 @@ export interface TerminalLabels {
   collapse: string
   expandAria: (hidden: number) => string
   expand: (hidden: number) => string
+  /**
+   * Accessible name of one overflowing command line (1-based line number).
+   * REQUIRED from DSH 0.2.1-alpha.1 (upgrade guide `terminal-command-labels`):
+   * the host's TerminalBlock calls `labels.commandLine(n)` for every
+   * keyboard-focusable line group, so a labels object without it crashes
+   * rendering on the new host; the 0.2.0 generation ignores the extra key.
+   */
+  commandLine: (line: number) => string
 }
 
 /** Labels for one `TerminalBlock` (a captured command plus its output). */
@@ -65,5 +73,8 @@ export function terminalBlockLabels(): TerminalLabels {
     failed: t('sideChatBlockFailed'),
     done: t('sideChatBlockDone'),
     noOutput: t('sideChatBlockNoOutput'),
+    // 0.2.1-alpha.1+ requires the per-line accessible name; on older hosts
+    // the key is simply never read.
+    commandLine: (line: number) => t('sideChatBlockCommandLine', { line }),
   }
 }

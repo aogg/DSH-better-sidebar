@@ -101,7 +101,6 @@ function mount(initialTrustedHosts: readonly string[] = []): {
   const upgrades: SidebarWebUpgradeRoute[] = []
   const effects: Array<() => void | (() => void)> = []
   const ctx = {
-    webRuntime: runtime,
     webServer: {
       register: (route: SidebarWebRoute) => { routes.push(route); return () => {} },
       registerUpgrade: (route: SidebarWebUpgradeRoute) => { upgrades.push(route); return () => {} },
@@ -115,7 +114,12 @@ function mount(initialTrustedHosts: readonly string[] = []): {
     inject: () => () => {},
     // The session/agent event feeds: nothing emits in these tests.
     on: () => () => {},
-    get: () => undefined,
+    // The fence probes the trust list through `ctx.get` under BOTH names —
+    // `webStartup` (DSH 0.2.1-alpha.1+) first, then the retired
+    // `webRuntime` (0.2.0-rc.x). The service is deliberately NOT exposed as
+    // a context property: the fence must no longer read the typed accessor,
+    // which parked the plugin on hosts without `webRuntime`.
+    get: (name: string) => (name === 'webStartup' || name === 'webRuntime') ? runtime : undefined,
   }
   apply(ctx as never)
   const api = routes.find(route => route.path === '/sidebar/api')?.handler

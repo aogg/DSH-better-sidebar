@@ -99,7 +99,15 @@ export function teamMembersOf(
   byId: Readonly<Record<string, SidebarSessionSummary | undefined>>,
 ): TeamMemberRow[] {
   if (team === undefined) return []
-  return team.members.map(member => ({
+  // 0.2.2 GENERATION GUARD: the `agentTeam` wire view no longer carries
+  // `members` (upgrade guide v0.2.1-rc.2 `agent-team-subagents` — Team mode
+  // was rewritten onto the standard subagent tools, and the projection view
+  // now carries `enabled` + the task board only; the live roster lives in the
+  // `subagentCatalog` projection, which the topology tree above the board
+  // already renders). An absent roster degrades to an empty strip here —
+  // the old code would crash on `undefined.map`.
+  const roster = team.members ?? []
+  return roster.map(member => ({
     id: member.id,
     name: member.name,
     role: member.role,

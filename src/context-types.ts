@@ -173,8 +173,12 @@ export interface SidebarSessionSummary {
 export interface SidebarSubagentAddress {
   parentSessionId: string
   childSessionId: string
-  /** `unknown` keeps a child visible without claiming continuation support. */
-  mode: 'one-shot' | 'continuable' | 'unknown'
+  /**
+   * `unknown` keeps a child visible without claiming continuation support;
+   * `external` (0.2.2-alpha.3+) marks an outside execution with no local
+   * child Session.
+   */
+  mode: 'one-shot' | 'continuable' | 'external' | 'unknown'
 }
 
 /** Minimal structural mirror of one session event (the subagent history tail). */
@@ -352,8 +356,11 @@ export type SidebarSubagentDescendantEntry =
     id: string
     activity: 'running' | 'inactive'
     hasChildren: boolean
-    mode: 'one-shot' | 'continuable'
+    /** `external` arrives from 0.2.2-alpha.3+ (outside executions without a local child Session). */
+    mode: 'one-shot' | 'continuable' | 'external'
     label?: string
+    /** Creator-unique name path (0.2.2-alpha.3+); absent on historical entries. */
+    name?: string
     parentId: string
     depth: number
   }
@@ -445,7 +452,15 @@ export interface SidebarTeamMemberProjection {
  * rejected Team record when the board had to stop at its last valid state.
  */
 export interface SidebarTeamProjection {
-  members: readonly SidebarTeamMemberProjection[]
+  /**
+   * The durable member roster. OPTIONAL for the 0.2.2 generation: the
+   * `agentTeam` wire view dropped `members` (0.2.1-rc.2 rewrote Team mode to
+   * standard subagents; the projection view now carries `enabled` + tasks
+   * only, with the live roster owned by the `subagentCatalog` projection —
+   * dsh-agent-team/lib/types/types.d.ts `TeamProjection`). Readers must
+   * degrade to no roster when absent, never assume the field exists.
+   */
+  members?: readonly SidebarTeamMemberProjection[]
   tasks: readonly SidebarTeamTaskView[]
   failure?: string
 }
@@ -604,10 +619,19 @@ export interface SidebarSubagentCatalogEntry {
   id: string
   /** Epoch ms the child was created. */
   createdAt: number
-  /** `unknown` keeps a child visible without claiming continuation support. */
-  mode: 'one-shot' | 'continuable' | 'unknown'
+  /**
+   * `unknown` keeps a child visible without claiming continuation support;
+   * `external` (0.2.2-alpha.3+, upgrade guide `subagent-names`) marks an
+   * outside execution with no local child Session.
+   */
+  mode: 'one-shot' | 'continuable' | 'external' | 'unknown'
   /** Mode-specific label; continuable children always carry one. */
   label?: string
+  /**
+   * The child's creator-unique name path (0.2.2-alpha.3+, e.g.
+   * `reviewer/checker`); absent on historical entries.
+   */
+  name?: string
 }
 
 /** The client sessions service face (only the list feed is needed). */
@@ -823,8 +847,15 @@ export interface SidebarContextShape {
   webServer: SidebarWebServer
   /** The session store (host `.get`) and the client list feed (`.list`) faces. */
   sessions: SidebarSessionStore & SidebarSessionsService
-  /** The web runtime trust list (bind-derived). */
-  webRuntime: SidebarWebRuntime
+  /**
+   * The web runtime trust list (`webStartup` on 0.2.1-alpha.1+, `webRuntime`
+   * on 0.2.0-rc.x) — read lazily via `ctx.get` by the host half's
+   * `trustedHostsOf`, never through the typed accessor: a static inject of
+   * either name parks the plugin on the deployment that lacks it.
+   */
+  webRuntime?: SidebarWebRuntime
+  /** Same service under its 0.2.1-alpha.1+ name (optional, see webRuntime). */
+  webStartup?: SidebarWebRuntime
   /** The client slot registry (register/inject). */
   slots: SidebarSlotsService
   /** The settings service face (prefs persistence + namespace reads). */

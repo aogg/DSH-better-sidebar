@@ -69,6 +69,14 @@ describe('teamMembersOf', () => {
     expect(teamMembersOf(undefined, noLive, {})).toEqual([])
   })
 
+  it('degrades to an empty roster when the projection carries no members (DSH 0.2.2 wire view)', () => {
+    // The 0.2.2 `agentTeam` view dropped `members` (upgrade guide
+    // v0.2.1-rc.2 `agent-team-subagents`): the board must not crash on the
+    // absent field — the roster strip degrades, the tasks still render.
+    const bare = { tasks: [], enabled: true } as unknown as SidebarTeamProjection
+    expect(teamMembersOf(bare, noLive, {})).toEqual([])
+  })
+
   it('carries the durable phase and the member identity through', () => {
     const rows = teamMembersOf(
       team({ members: [member({ id: 'lead', name: 'lead', role: 'lead' }), member({ id: 'w' })] }),

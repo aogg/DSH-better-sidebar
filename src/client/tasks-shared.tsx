@@ -160,12 +160,14 @@ export function FoldGlyph(props: { size?: number }): ReactNode {
  * The mode word of one catalog row, or undefined when it names no mode. DSH
  * 0.1.7 added `unknown` (a child the host's catalog fold kept without a
  * readable descriptor): it claims NEITHER mode, so the segment is omitted
- * rather than mislabelled.
+ * rather than mislabelled. 0.2.2-alpha.3 added `external` (an outside
+ * execution with no local child Session) — it gets its own word.
  */
 export function modeLabel(mode: TasksAgentNode['mode']): string | undefined {
   switch (mode) {
     case 'one-shot': return t('subagentModeOneShot')
     case 'continuable': return t('subagentModeContinuable')
+    case 'external': return t('subagentModeExternal')
     case 'unknown':
     case undefined: return undefined
   }
