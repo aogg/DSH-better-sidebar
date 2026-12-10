@@ -479,7 +479,7 @@ describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
     expect(document.querySelector('div[data-dsh-guide-blocks] [data-dsh-guide-empty="overflow"]')).not.toBeNull()
   })
 
-  it('宿主「更多工具」合并：卡片条目进「更多」块，宿主卡被打标记隐藏，点击走宿主真实动作', async () => {
+  it('宿主「更多工具」合并：「更多」块出单条入口，宿主卡被打标记隐藏，点入口弹二级菜单', async () => {
     const { moreCard } = mountGuide({ moreCard: true })
     const { service } = fakeService({ tabs: KNOWN_TABS })
     const hostOpenList = vi.fn()
@@ -492,17 +492,27 @@ describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
     })
     disposers.push(dispose)
     await flush()
-    // 两条 tile 进「更多」块（KNOWN_TABS 无外部 kind → 组内只有这两条），空态消失。
-    expect(tileKindsOf('overflow')).toEqual(['more-plugins', 'more-create'])
+    // 「更多」块只有一条「更多工具」入口（不再是两行平铺），空态消失。
+    expect(tileKindsOf('overflow')).toEqual(['more-tools'])
     expect(document.querySelector('div[data-dsh-guide-blocks] [data-dsh-guide-empty="overflow"]')).toBeNull()
     // 宿主卡被标记隐藏（注入 CSS 按 data-dsh-guide-more-merged 隐藏），节点仍在 DOM。
     expect(moreCard?.getAttribute('data-dsh-guide-more-merged')).toBe('')
-    // 点击「插件浏览」tile：转发宿主真实动作（假体里 openList 即 openTab 间谍）。
-    clickTile('more-plugins')
+    // 点入口：二级菜单 portal 到 body，两行与宿主卡一致（插件浏览/创建插件）。
+    clickTile('more-tools')
+    const menu = document.body.querySelector('[role="menu"]')
+    expect(menu, '二级菜单必须打开').not.toBeNull()
+    expect(menu?.textContent).toContain('浏览更多插件')
+    expect(menu?.textContent).toContain('创建你的插件')
+    // 点「插件浏览」行：执行宿主真实动作（假体里 openList 即 openTab 间谍）并关闭菜单。
+    const browseRow = [...(menu?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('浏览更多插件'))
+    expect(browseRow, '菜单里必须有插件浏览行').not.toBeNull()
+    act(() => { browseRow!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
     expect(hostOpenList).toHaveBeenCalledTimes(1)
+    expect(document.body.querySelector('[role="menu"]')).toBeNull()
   })
 
-  it('宿主「更多工具」条目门控：无 pluginNavigation 只出「创建插件」；创建动作带预设与提示词', async () => {
+  it('宿主「更多工具」二级菜单门控：无 pluginNavigation 只剩「创建插件」行；点击带预设与提示词', async () => {
     mountGuide({ moreCard: true })
     const { service } = fakeService({ tabs: KNOWN_TABS })
     const startSession = vi.fn()
@@ -515,16 +525,25 @@ describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
     })
     disposers.push(dispose)
     await flush()
-    expect(tileKindsOf('overflow')).toEqual(['more-create'])
-    clickTile('more-create')
+    expect(tileKindsOf('overflow')).toEqual(['more-tools'])
+    clickTile('more-tools')
+    const menu = document.body.querySelector('[role="menu"]')
+    expect(menu, '二级菜单必须打开').not.toBeNull()
+    expect(menu?.textContent).not.toContain('浏览更多插件')
+    expect(menu?.textContent).toContain('创建你的插件')
+    const createRow = [...(menu?.querySelectorAll('button') ?? [])].find(node => node.textContent?.includes('创建你的插件'))
+    expect(createRow, '菜单里必须有创建插件行').not.toBeNull()
+    act(() => { createRow!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    await flush()
     expect(startSession).toHaveBeenCalledWith(undefined, {
       agentPreset: 'cordis',
       prompt: '创建一个带右侧栏入口的 DSH 插件。',
       whenDraftExists: 'append',
     })
+    expect(document.body.querySelector('[role="menu"]')).toBeNull()
   })
 
-  it('合并未激活（slot 未在册，rc.2 形态）：即使宿主卡形节点存在也不打标记、不出 tile（零差异）', async () => {
+  it('合并未激活（slot 未在册，rc.2 形态）：即使宿主卡形节点存在也不打标记、不出入口（零差异）', async () => {
     const { moreCard } = mountGuide({ moreCard: true })
     const { service } = fakeService({ tabs: KNOWN_TABS })
     let dispose: () => void = () => {}

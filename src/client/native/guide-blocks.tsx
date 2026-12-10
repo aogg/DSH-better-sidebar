@@ -29,9 +29,10 @@
  *   external plugins' kinds (e.g. `dsh-context`), any builtin the defaults
  *   do not name, the HOST registry's difference set (host-native or
  *   third-party guide entries the plugin registry does not know —
- *   `collectHostGuideTiles`), and the host「更多工具」card's entries
- *   (`collectGuideMoreTiles` — the rows forwarded to the host's own actions,
- *   the host card itself hidden while merged, see guide-more-tools.ts). Known kinds click through `openStartLink` (the hero row's
+ *   `collectHostGuideTiles`), and the host「更多工具」card as ONE secondary-menu
+ *   entry (`collectGuideMoreMenu` — the「更多工具」tile opens a primitives Menu
+ *   anchored at the click point whose rows forward to the host's own actions;
+ *   the host card itself stays hidden while merged, see guide-more-tools.ts). Known kinds click through `openStartLink` (the hero row's
  *   exact open paths) — EXCEPT `settings`, which is deliberately not mapped
  *   there: this guide's「设置」door means the plugin's OWN settings page, so it
  *   takes the same service branch as unknown/external kinds
@@ -89,7 +90,7 @@
  */
 import { Component, createElement, useEffect, useRef, useState, useReducer, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { ShortcutKeys } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Menu, ShortcutKeys } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Context } from '../../context-types.ts'
 import { terminalTabIcon } from '../builtins/tab-icons.tsx'
 import { t, type CopyKey } from '../locales.ts'
@@ -111,7 +112,8 @@ import {
 import type { BetterSidebarService, TabDescriptor } from '../service.ts'
 import { openStartLink, terminalShortcutKeys } from '../sidebar/start-links.tsx'
 import { collectHostGuideTiles, subscribeHostGuide } from './guide-host-entries.ts'
-import { collectGuideMoreTiles, guideMoreTileIcon, guideMoreToolsActive, subscribeGuideMoreTools } from './guide-more-tools.ts'
+import { collectGuideMoreMenu, guideMoreToolsActive, subscribeGuideMoreTools } from './guide-more-tools.ts'
+import { pointerMenuAnchor } from '../menu-anchor.ts'
 import css from './guide-blocks.module.css'
 
 /** The descriptor whose page identity is the `files`-kind takeover. */
@@ -148,6 +150,14 @@ const START_LINK_KIND_OF: Readonly<Record<string, Parameters<typeof openStartLin
   commands: 'commands',
 }
 
+/** 二级菜单的一行（tile.menu 描述；icon 已是可渲染 ReactNode）。 */
+interface GuideTileMenuItem {
+  id: string
+  label: string
+  icon?: React.ReactNode
+  onSelect(): void
+}
+
 /** One tile's display + action (`kind` anchors `data-dsh-guide-tile`). */
 interface GuideTile {
   kind: string
@@ -159,6 +169,12 @@ interface GuideTile {
   /** Terminal's shortcut hint (the host catalog's unboxed keycaps). */
   keys?: readonly string[]
   open: () => void
+  /**
+   * 二级菜单入口（如「更多工具」）：点击不执行 open，而是以点击点为锚弹出的
+   * portal 菜单（primitives Menu，两代锚点经由 pointerMenuAnchor）；行选择即
+   * 执行并关闭，点外部/Esc 关闭。
+   */
+  menu?: { items(): GuideTileMenuItem[] }
 }
 
 /** The descriptor's title text, evaluated fresh for the current locale. */
@@ -436,6 +452,8 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
   const [groups, setGroups] = useState<GuideGroupsState>(GUIDE_GROUPS_DEFAULT)
   const [dragging, setDragging] = useState<DragSubject | undefined>()
   const [dropMarker, setDropMarker] = useState<DropMarker | undefined>()
+  /** 已打开的二级菜单（「更多工具」入口）：锚点 = 点击点，行 = 打开时现取。 */
+  const [tileMenu, setTileMenu] = useState<{ x: number; y: number; items: GuideTileMenuItem[] } | undefined>()
   const sessionRef = useRef<DragSession | undefined>(undefined)
   /** Mirror of the latest groups state — a drag session outlives renders, so
    *  its landing must compute from the CURRENT state, not the closure. */
@@ -584,8 +602,17 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
     releaseListenersRef.current = attachSession(session)
   }
 
-  const onTileClick = (tile: GuideTile): void => {
+  /**
+   * Tile 点击：二级菜单入口（tile.menu）以点击点为锚打开菜单（行现取，文案
+   * 与门控即时生效）；普通 tile 执行自己的 open。拾起过手势的点击已被吞掉
+   * （swallow 窗口），落组不会顺带开菜单。
+   */
+  const onTileClick = (tile: GuideTile, event: React.MouseEvent<HTMLElement>): void => {
     if (Date.now() < swallowClickUntilRef.current) return
+    if (tile.menu !== undefined) {
+      setTileMenu({ x: event.clientX, y: event.clientY, items: tile.menu.items() })
+      return
+    }
     tile.open()
   }
 
@@ -604,17 +631,18 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
   // kindOrders 裁决（guideOrderedKinds），持久化三段语义不变。
   const hostTiles = collectHostGuideTiles(ctx, new Set(tileByKind.keys()))
   for (const tile of hostTiles) tileByKind.set(tile.kind, tile)
-  // 宿主「更多工具」卡片条目（插件浏览 / 创建插件）：动作直呼宿主公开服务，
-  // 与宿主行逐字对齐（见 guide-more-tools.ts）。tile 缺省落「更多」，排在
-  // 差集之后（同属「宿主有、插件没有」的晚到客人，顺序口径稳定）。
-  const moreTiles = collectGuideMoreTiles(ctx)
-  for (const tile of moreTiles) {
-    const icon = guideMoreTileIcon(tile.kind)
-    tileByKind.set(tile.kind, {
-      kind: tile.kind,
-      label: tile.label,
-      ...(icon !== undefined ? { icon } : {}),
-      open: tile.open,
+  // 宿主「更多工具」卡片：收编为「更多」块里的**一条**「更多工具」入口，
+  // 点击弹二级菜单（行=插件浏览/创建插件，动作直呼宿主公开服务，与宿主行
+  // 逐字对齐，见 guide-more-tools.ts）。tile 缺省落「更多」，排在差集之后
+  // （同属「宿主有、插件没有」的晚到客人，顺序口径稳定）。
+  const moreTools = collectGuideMoreMenu(ctx)
+  if (moreTools !== undefined) {
+    tileByKind.set(moreTools.kind, {
+      kind: moreTools.kind,
+      label: () => moreTools.label,
+      icon: moreTools.icon,
+      open: () => {},
+      menu: { items: moreTools.items },
     })
   }
   const members = guideGroupMembers(
@@ -623,7 +651,7 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
       TERMINAL_KIND,
       ...registryTiles.map(tile => tile.kind),
       ...hostTiles.map(tile => tile.kind),
-      ...moreTiles.map(tile => tile.kind),
+      ...(moreTools !== undefined ? [moreTools.kind] : []),
     ],
   )
   const kindLists = {} as Record<GuideGroupId, string[]>
@@ -700,7 +728,7 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
                   data-dsh-guide-tile={tile.kind}
                   {...(tile.description !== undefined ? { title: tile.description() } : {})}
                   onPointerDown={(event) => { beginSession({ type: 'tile', kind: tile.kind }, event) }}
-                  onClick={() => { onTileClick(tile) }}
+                  onClick={(event) => { onTileClick(tile, event) }}
                 >
                   <span className={css.tileIcon} aria-hidden="true">{tile.icon?.(20)}</span>
                   <span className={css.tileLabel}>{tile.label()}</span>
@@ -713,6 +741,24 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
           </section>
         )
       })}
+      {/* 「更多工具」的二级菜单：portal 到 body，锚点=点击点（pointerMenuAnchor
+          的双代锚点——0.2.0 读 getAnchorRect、0.2.2 读 anchorPoint）；选行执行
+          并关闭，点外部/Esc 由 Menu 的 onClose 关闭。 */}
+      {tileMenu !== undefined && (
+        <Menu
+          open
+          portal
+          autoFocus
+          onClose={() => { setTileMenu(undefined) }}
+          onSelect={(id) => {
+            tileMenu.items.find(item => item.id === id)?.onSelect()
+            setTileMenu(undefined)
+          }}
+          items={tileMenu.items.map(item => ({ id: item.id, label: item.label, icon: item.icon }))}
+          {...pointerMenuAnchor({ x: tileMenu.x, y: tileMenu.y })}
+          anchor={<span />}
+        />
+      )}
     </div>
   )
 }

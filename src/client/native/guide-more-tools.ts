@@ -1,61 +1,60 @@
 /**
- * 宿主「更多工具」卡片的收编数据源（guide-blocks.tsx「更多」块的第三个数据源）。
+ * 宿主「更多工具」卡片的收编入口（guide-blocks.tsx「更多」块的数据源之一，
+ * 二级菜单形态）。
  *
- * 用户诉求：宿主 Guide 起始页在罗盘之下有一张「更多工具」卡片（由宿主的
- * `sidebar.right.tab.guide.actions` slot 驱动，仅当该 slot 有注册项时渲染，
- * 见 dsh-client-ui-sidebar-right GuideBody 的 `entryActions`/`hasEntryActions`），
- * 插件自己的四块布局又渲染了一个「更多」块——同一页出现两个割裂的「更多」。
- * 本模块把卡片里的**条目**收进插件的「更多」块，并让 sync 把宿主卡片藏掉。
+ * 用户诉求：「更多」块里有一条**「更多工具」**入口（宿主卡的四格图标 + 宿主
+ * 同款文案），点击它弹出**二级菜单**——菜单内容与宿主原卡完全一致（当前的
+ * 两行：插件浏览、创建插件，含埋点与真实动作），宿主原生那张卡继续隐藏。
  *
- * 技术路径（C：自建 tile 直呼宿主真实动作；A 搬 DOM、B 渲染 slot 落选）：
- * - B 落选证据：`sidebar.right.tab.guide.actions` 的渲染走 ui-renderer 的
- *   SlotRenderer，`useHost()` 的 HostContext 是 ui-renderer 模块私有 React
- *   context，在渲染树之外取值为 null 直接抛 "slot machinery rendered outside
- *   the installed renderer tree"；而本插件的分块渲染在自己的 `createRoot`
- *   容器里（guide-blocks.tsx 的 portal host），天然在该树之外。且该 slot 的
- *   owner props（entries/onOpen/onPinnedChange/onDismiss）是宿主
- *   GuideMoreMenu 内部闭包，外部渲染方给不出。
- * - A 落选证据：宿主卡是宿主 React 树管理的节点（新 primitives 的 Menu 把
- *   anchor 作为子元素内联渲染：`children: [anchor, portal ? createPortal(list, body) : list]`）。
- *   把它搬进插件容器后，宿主卸载/结构性更新会对该节点执行
- *   `parent.removeChild(node)`，而节点实际父级已变 → NotFoundError → 宿主
- *   提交阶段崩溃（guide 页随 tab 切换卸载是常态路径）。改用「结构识别 + 标记
- *   属性 + 注入 CSS 隐藏宿主卡」，React 管理的节点留在原地，零搬运风险。
- * - 条目与动作来自 entry-customization 的公开注入面（其源码
- *   `dsh-client-ui-entry-customization/src/client/index.ts`）：
- *   · 插件浏览 = `ctx.get('productAnalytics')?.track('more_menu_item_click',
- *     { region: 'rightbar', action: 'browse_plugins' })` +
- *     `ctx.get('pluginNavigation')?.openList()`（plugin-manager 的公开导航面，
- *     "Open the Plugins main list"；宿主行也只在 pluginNavigation 在场时显示）；
- *   · 创建插件 = track + `ctx.uiWorkspace.startSession(undefined, {
- *     agentPreset: 'cordis', prompt: t('createPrompt.rightbar'),
- *     whenDraftExists: 'append' })`（文案取自宿主 entryCustomization 词典的
- *     同一键，经 ctx.locale.bind 读取——两版 client-locale 都有 bind）。
- *   点击行为与宿主行逐字对齐（含埋点），不出现点了没反应的入口。
+ * 动作来自 entry-customization 的公开注入面（其源码
+ * `dsh-client-ui-entry-customization/src/client/index.ts`，逐字对齐）：
+ * - 插件浏览 = `ctx.get('productAnalytics')?.track('more_menu_item_click',
+ *   { region: 'rightbar', action: 'browse_plugins' })` +
+ *   `ctx.get('pluginNavigation')?.openList()`（plugin-manager 公开导航面，
+ *   "Open the Plugins main list"；宿主行只在 pluginNavigation 在场时显示，
+ *   本处镜像同一道闸）；
+ * - 创建插件 = track + `ctx.uiWorkspace.startSession(undefined, {
+ *   agentPreset: 'cordis', prompt: t('createPrompt.rightbar'),
+ *   whenDraftExists: 'append' })`。
+ * 文案取宿主词典同键：条目名/提示词来自 `entryCustomization` 命名空间
+ * （install / create / createPrompt.rightbar），入口名「更多工具」来自
+ * `sidebarRight` 命名空间的 `tab.guide.more`（宿主卡自己的文案键），两者都
+ * 经 `ctx.locale.bind` 读取、不硬编码；宿主命名空间缺席时回退插件词典的
+ * `guideMoreTools` 键。
  *
- * 双版本（0.2.0-rc.2 零差异）：
- * - rc.2 的 sidebar-right 不声明 `sidebar.right.tab.guide.actions`（旧包
- *   lib/types 与 lib/client.js 均无该字串），总闸「slot 在册条目数 > 0」在
- *   旧宿主上恒为 false → 不出 tile、不藏任何节点，渲染零差异；
- * - 服务/词典探测全部结构化（`typeof x === 'function'` / bind 出的文案
- *   不是字符串即视为缺席），任一动作不可靠触发就**不出对应 tile**。
+ * 菜单交互在 guide-blocks.tsx 用 primitives 的 `Menu`（portal + 既有
+ * menu-anchor 双代锚点）实现：点入口打开、点菜单项执行并关闭、点外部/Esc
+ * 关闭（Menu 自带 onClose 语义），与宿主卡行为对齐。
  *
- * 宿主卡识别（只在合并激活时用于隐藏，识别不到零动作）：guide 根内唯一一个
- * `button[aria-haspopup="menu"][aria-expanded]`（入口胶囊的按钮没有
- * aria-haspopup；菜单列表打开时 portal 到 body，不在 guide 根内），且不在
- * 插件自己的 portal 容器内；命中唯一才给其宿主侧包裹节点打
- * `data-dsh-guide-more-merged` 标记（由本模块注入的第二条 CSS 规则隐藏），
- * 不唯一/不激活就摘掉标记还原——React 管的节点不动，绝无搬错。
+ * 双版本（0.2.0-rc.2 零差异）：rc.2 的 sidebar-right 不声明
+ * `sidebar.right.tab.guide.actions`（旧包 lib/types 与 lib/client.js 均无该
+ * 字串），总闸「slot 在册条目数 > 0」在旧宿主恒为 false → 不出入口、不藏
+ * 任何节点，渲染零差异。词典/服务探测全部结构化：宿主 translate 对缺键回退
+ * 返回**键名本身**（LocaleRuntime.translate 的 `?? key` 兜底），词条等于键名
+ * 即视为缺席；任一动作不可靠触发就不出对应菜单行。
+ *
+ * 图标：入口用宿主那张卡的四格 artwork（`GuideMoreIcon` 的四条 path 原样
+ * 复刻、改为 size 感与 currentColor）——宿主组件本体不可运行时导入（其
+ * `./src/*` 子路径不在客户端模块表的 graph row 里，require 会 miss；且 rc.2
+ * 没有它），复刻是唯一两版都成立的方式；菜单行用与宿主行同款的 primitives
+ * 字形（plugin-pinwheel / plus）。
  */
 import { createElement, type ReactNode } from 'react'
 import { IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { Context } from '../../context-types.ts'
+import { t } from '../locales.ts'
 
 /** 「更多工具」actions slot 的名字（宿主 GuideBody 的 children 声明）。 */
 const GUIDE_ACTIONS_SLOT = 'sidebar.right.tab.guide.actions'
 
-/** 宿主 entry-customization 的词典命名空间（文案与创建提示词的来源）。 */
+/** 宿主 entry-customization 的词典命名空间（行文案与创建提示词的来源）。 */
 const ENTRY_CUSTOMIZATION_NS = 'entryCustomization'
+
+/** 宿主右栏词典命名空间（「更多工具」入口名 tab.guide.more 的来源）。 */
+const SIDEBAR_RIGHT_NS = 'sidebarRight'
+
+/** 入口的合成 kind（`data-dsh-guide-tile` 锚与持久化键；不与真实 tab kind 重叠）。 */
+export const GUIDE_MORE_TOOLS_KIND = 'more-tools'
 
 /** slots 服务的结构化探测面（只取本模块需要的成员；旧宿主可缺任一成员）。 */
 interface SlotsProbeFace {
@@ -78,14 +77,24 @@ interface UiWorkspaceFace {
   }) => void
 }
 
-/** 差集 tile 的渲染与动作（结构上等同 guide-blocks.tsx 的 GuideTile）。 */
-export interface GuideMoreTile {
-  /** 合成 kind（`data-dsh-guide-tile` 锚与持久化键；不与真实 tab kind 重叠）。 */
-  kind: string
-  /** 标题（宿主 entryCustomization 词典同键，随语言即时取值）。 */
-  label: () => string
-  /** 打开动作（与宿主行逐字对齐：埋点 + 公开服务调用）。 */
-  open: () => void
+/** 绑定词典后的读取面（键名字符串；缺席键由调用方按回退键名识别）。 */
+type BoundTranslate = (key: string) => string
+
+/** 二级菜单的一行（渲染 + 动作；icon 已是可直接渲染的 ReactNode）。 */
+export interface GuideMoreMenuItem {
+  id: 'more-plugins' | 'more-create'
+  label: string
+  icon: ReactNode
+  onSelect(): void
+}
+
+/** 「更多工具」入口的渲染与菜单描述（结构上等同 guide-blocks.tsx 的 GuideTile + menu）。 */
+export interface GuideMoreMenuEntry {
+  kind: 'more-tools'
+  label: string
+  icon: (size: number) => ReactNode
+  /** 每次打开菜单现取（文案随语言、门控随服务在场即时生效）。 */
+  items(): GuideMoreMenuItem[]
 }
 
 /** 读 slots 服务探测面（测试假体/旧宿主缺面时给 undefined）。 */
@@ -108,23 +117,18 @@ function slotRegistered(ctx: Context): boolean {
 }
 
 /**
- * 绑定宿主 entry-customization 词典（tile 文案与创建提示词的来源）。宿主
- * translate 对缺键/缺命名空间回退返回**键名本身**（LocaleRuntime.translate:
- * `lookup(ns,key,chain) ?? lookup('common',…) ?? key`），所以词典在场的探测
- * 是「词条 ≠ 键名」：`entryCustomization` 未装载时 `create` 探测返回键名 →
- * 视为缺席（返回 undefined，对应 tile 全部不出——宿主卡由 entry-customization
- * 自己驱动，它不在场时卡片也不渲染，零差异）。
+ * 绑定一个命名空间并验证词典在场。宿主 translate 对缺键/缺命名空间回退返回
+ * **键名本身**（LocaleRuntime.translate: `lookup(ns,key,chain) ?? … ?? key`），
+ * 所以「探测键取回非键名字符串」才算在场；否则返回 undefined。
  */
-function bindEntryCustomization(ctx: Context): ((key: string) => string) | undefined {
+function bindDictionary(ctx: Context, ns: string, probeKey: string): BoundTranslate | undefined {
   try {
-    const locale = ctx.get('locale') as { bind?: (ns: string) => (key: string, params?: Record<string, string | number>) => unknown } | undefined
-    const translate = typeof locale?.bind === 'function' ? locale.bind(ENTRY_CUSTOMIZATION_NS) : undefined
+    const locale = ctx.get('locale') as { bind?: (target: string) => (key: string, params?: Record<string, string | number>) => unknown } | undefined
+    const translate = typeof locale?.bind === 'function' ? locale.bind(ns) : undefined
     if (typeof translate !== 'function') return undefined
-    // 词典在场探测：宿主 translate 的兜底是回键名（命名空间未注册的形状），
-    // 词条必须是非键名字符串才算在场。
-    const probe = translate('create')
-    if (typeof probe !== 'string' || probe === 'create') return undefined
-    return translate as (key: string) => string
+    const probe = translate(probeKey)
+    if (typeof probe !== 'string' || probe === probeKey) return undefined
+    return translate as BoundTranslate
   } catch {
     return undefined
   }
@@ -140,77 +144,104 @@ function trackMoreClick(ctx: Context, action: 'browse_plugins' | 'create_plugin'
 }
 
 /**
- * 收集「更多工具」卡片的条目（每条都可真实触发，触发不了就不出该条）。
- * @param ctx - 客户端上下文（slots / locale / pluginNavigation / uiWorkspace / productAnalytics）。
- * @returns 可执行条目，顺序与宿主卡一致：先「插件浏览」后「创建插件」。
+ * 宿主那张卡的四格 artwork：复刻 `GuideMoreIcon` 的四条 path（三小格 + 加号
+ * 格），改为 size 感与 currentColor（随插件 tile 的文字色，主题跟随）。
  */
-export function collectGuideMoreTiles(ctx: Context): GuideMoreTile[] {
-  if (!slotRegistered(ctx)) return []
-  const translate = bindEntryCustomization(ctx)
-  // 词典缺席（entry-customization 未装载）：两条 tile 的文案与提示词都来自它，
-  // 整组不出——宿主卡此时同样不渲染（行由它注册），零差异。
-  if (translate === undefined) return []
-  const tiles: GuideMoreTile[] = []
-  // 插件浏览：宿主行仅在 pluginNavigation 在场时渲染，镜像同一道闸。
-  const pluginNavigation = ctx.get('pluginNavigation') as PluginNavigationFace | undefined
-  if (typeof pluginNavigation?.openList === 'function') {
-    const openList = pluginNavigation.openList.bind(pluginNavigation)
-    tiles.push({
-      kind: 'more-plugins',
-      label: () => translate('install'),
-      open: () => {
-        trackMoreClick(ctx, 'browse_plugins')
-        try {
-          openList()
-        } catch (error) {
-          console.warn('[dsh-better-sidebar] guide more-tools browse failed:', error)
-        }
-      },
-    })
-  }
-  // 创建插件：需要 uiWorkspace 面与宿主同键的创建提示词（键名回退 = 词条
-  // 缺席，不可用即不出）。
-  const uiWorkspace = ctx.get('uiWorkspace') as UiWorkspaceFace | undefined
-  if (typeof uiWorkspace?.startSession === 'function') {
-    const prompt = translate('createPrompt.rightbar')
-    if (typeof prompt === 'string' && prompt !== '' && prompt !== 'createPrompt.rightbar') {
-      const startSession = uiWorkspace.startSession.bind(uiWorkspace)
-      tiles.push({
-        kind: 'more-create',
-        label: () => translate('create'),
-        open: () => {
-          trackMoreClick(ctx, 'create_plugin')
+function moreToolsGlyph(size: number): ReactNode {
+  return createElement('svg', {
+    width: size,
+    height: size,
+    viewBox: '0 0 22 22',
+    fill: 'none',
+    xmlns: 'http://www.w3.org/2000/svg',
+    stroke: 'currentColor',
+    strokeWidth: 1.38181,
+    'aria-hidden': true,
+    focusable: false,
+  },
+    createElement('path', { d: 'M5.45873 5.04102H7.90157C8.57615 5.04102 9.123 5.58787 9.123 6.26244V8.70528C9.123 9.37986 8.57615 9.92671 7.90157 9.92671H5.45873C4.78415 9.92671 4.2373 9.37986 4.2373 8.70528V6.26244C4.2373 5.58787 4.78415 5.04102 5.45873 5.04102Z' }),
+    createElement('path', { d: 'M5.45873 12.9805H7.90157C8.57615 12.9805 9.123 13.5273 9.123 14.2019V16.6447C9.123 17.3193 8.57615 17.8662 7.90157 17.8662H5.45873C4.78415 17.8662 4.2373 17.3193 4.2373 16.6447V14.2019C4.2373 13.5273 4.78415 12.9805 5.45873 12.9805Z' }),
+    createElement('path', { d: 'M13.3992 12.9805H15.842C16.5166 12.9805 17.0634 13.5273 17.0634 14.2019V16.6447C17.0634 17.3193 16.5166 17.8662 15.842 17.8662H13.3992C12.7246 17.8662 12.1777 17.3193 12.1777 16.6447V14.2019C12.1777 13.5273 12.7246 12.9805 13.3992 12.9805Z' }),
+    createElement('path', { d: 'M15.0692 3.86523V6.91879M15.0692 6.91879V9.97235M15.0692 6.91879H12.0156M15.0692 6.91879H18.1227' }),
+  )
+}
+
+/**
+ * 收集「更多工具」二级菜单入口（不可用即 undefined，调用方零渲染）。
+ *
+ * 门控逐层：actions slot 在册（rc.2 无 → undefined）→ entryCustomization
+ * 词典在场（行文案与提示词的来源；宿主卡由它驱动，它不在场时卡也不渲染）→
+ * 入口名可解析（宿主 sidebarRight 词典的 `tab.guide.more`，缺席回退插件
+ * 词典同义键）→ 至少一行动作可真实触发。
+ * @param ctx - 客户端上下文（slots / locale / pluginNavigation / uiWorkspace / productAnalytics）。
+ * @returns 入口描述；不可用为 undefined。
+ */
+export function collectGuideMoreMenu(ctx: Context): GuideMoreMenuEntry | undefined {
+  if (!slotRegistered(ctx)) return undefined
+  const entryWords = bindDictionary(ctx, ENTRY_CUSTOMIZATION_NS, 'create')
+  // 行词典缺席（entry-customization 未装载）：宿主卡此时也不渲染，零差异。
+  if (entryWords === undefined) return undefined
+  // 入口名：宿主右栏词典的 tab.guide.more；缺席回退插件词典的同义键。
+  const hostLabel = bindDictionary(ctx, SIDEBAR_RIGHT_NS, 'tab.guide.more')
+  const label = hostLabel !== undefined ? hostLabel('tab.guide.more') : t('guideMoreTools')
+
+  const items = (): GuideMoreMenuItem[] => {
+    const rows: GuideMoreMenuItem[] = []
+    const pluginNavigation = ctx.get('pluginNavigation') as PluginNavigationFace | undefined
+    if (typeof pluginNavigation?.openList === 'function') {
+      const openList = pluginNavigation.openList.bind(pluginNavigation)
+      rows.push({
+        id: 'more-plugins',
+        label: entryWords('install'),
+        icon: createElement(IconPluginPinwheelOutlineRegular, { size: 16 }),
+        onSelect: () => {
+          trackMoreClick(ctx, 'browse_plugins')
           try {
-            startSession(undefined, { agentPreset: 'cordis', prompt, whenDraftExists: 'append' })
+            openList()
           } catch (error) {
-            console.warn('[dsh-better-sidebar] guide more-tools create failed:', error)
+            console.warn('[dsh-better-sidebar] guide more-tools browse failed:', error)
           }
         },
       })
     }
+    const uiWorkspace = ctx.get('uiWorkspace') as UiWorkspaceFace | undefined
+    if (typeof uiWorkspace?.startSession === 'function') {
+      const prompt = entryWords('createPrompt.rightbar')
+      if (typeof prompt === 'string' && prompt !== '' && prompt !== 'createPrompt.rightbar') {
+        const startSession = uiWorkspace.startSession.bind(uiWorkspace)
+        rows.push({
+          id: 'more-create',
+          label: entryWords('create'),
+          icon: createElement(IconPlusOutlineRegular, { size: 16 }),
+          onSelect: () => {
+            trackMoreClick(ctx, 'create_plugin')
+            try {
+              startSession(undefined, { agentPreset: 'cordis', prompt, whenDraftExists: 'append' })
+            } catch (error) {
+              console.warn('[dsh-better-sidebar] guide more-tools create failed:', error)
+            }
+          },
+        })
+      }
+    }
+    return rows
   }
-  return tiles
-}
 
-/** 差集 tile 的图标（与宿主行同款 primitives 字形，size 函数形态）。 */
-export function guideMoreTileIcon(kind: string): ((size: number) => ReactNode) | undefined {
-  if (kind === 'more-plugins') return (size: number) => createElement(IconPluginPinwheelOutlineRegular, { size })
-  if (kind === 'more-create') return (size: number) => createElement(IconPlusOutlineRegular, { size })
-  return undefined
+  return { kind: GUIDE_MORE_TOOLS_KIND, label, icon: moreToolsGlyph, items }
 }
 
 /**
- * 合并是否激活（宿主卡隐藏的依据）：actions slot 在册 **且** 至少有一个可
- * 真实触发的条目——两者都成立才允许藏宿主卡，否则还原（宁可两个「更多」
- * 短暂同屏，也不出点了没反应的空块）。
+ * 合并是否激活（宿主卡隐藏的依据）：入口可用（slot 在册、词典在场、至少一行
+ * 可真实触发）——否则还原宿主卡（宁可两个「更多」短暂同屏，也不藏掉一个还有
+ * 内容的卡）。
  */
 export function guideMoreToolsActive(ctx: Context): boolean {
-  return collectGuideMoreTiles(ctx).length > 0
+  return collectGuideMoreMenu(ctx) !== undefined
 }
 
 /**
- * 订阅 actions slot 的注册变更（entry-customization 装载/卸载时让 tile 跟
- * 随）。face 缺席（旧宿主/测试假体）返回 undefined，可缺省。
+ * 订阅 actions slot 的注册变更（entry-customization 装载/卸载时让入口跟随）。
+ * face 缺席（旧宿主/测试假体）返回 undefined，可缺省。
  */
 export function subscribeGuideMoreTools(ctx: Context, listener: () => void): (() => void) | undefined {
   try {
