@@ -107,7 +107,7 @@ afterEach(() => {
 })
 
 /** 假宿主 guide 根：罗盘 hero span + 一个宿主入口 cell（`>div` 内含 guide entry 槽）。 */
-function mountGuide(options: { moreCard?: boolean } = {}): { root: HTMLDivElement; entryCell: HTMLDivElement; compass: HTMLSpanElement; moreCard?: HTMLDivElement } {
+function mountGuide(options: { moreCard?: boolean; shellPickerInEntry?: boolean } = {}): { root: HTMLDivElement; entryCell: HTMLDivElement; compass: HTMLSpanElement; moreCard?: HTMLDivElement } {
   const root = document.createElement('div')
   root.setAttribute('data-sidebar-right-guide', '')
   root.setAttribute('data-dsh-test-slot', '')
@@ -119,6 +119,17 @@ function mountGuide(options: { moreCard?: boolean } = {}): { root: HTMLDivElemen
   entry.setAttribute('data-slot', 'sidebar.right.tab.guide.entry')
   entry.textContent = 'host guide entry'
   entryCell.appendChild(entry)
+  // 终端入口的 Shell 选择器假体（TerminalGuide.tsx:73 同款菜单语义按钮）：
+  // 入口胶囊 CSS 隐藏后 DOM 仍在，它的 aria-haspopup 按钮不能算「更多工具」卡。
+  if (options.shellPickerInEntry === true) {
+    const picker = document.createElement('button')
+    picker.type = 'button'
+    picker.setAttribute('aria-haspopup', 'menu')
+    picker.setAttribute('aria-expanded', 'false')
+    picker.setAttribute('data-fake-shell-picker', '')
+    picker.textContent = 'Shell'
+    entry.appendChild(picker)
+  }
   root.append(compass, entryCell)
   // 宿主「更多工具」卡假体：guide 根直连 div 内含唯一 menu 语义按钮
   // （aria-haspopup + aria-expanded，入口胶囊按钮没有这两个属性）。
@@ -565,6 +576,99 @@ describe('guide 分块（宿主 guide 起始页 portal 替换）', () => {
     expect(moreCard?.getAttribute('data-dsh-guide-more-merged')).toBe('')
     act(() => { dispose() })
     expect(moreCard?.hasAttribute('data-dsh-guide-more-merged')).toBe(false)
+  })
+
+  it('宿主卡晚于 portal 出现（首次 sync 无卡 → 稳态早退后的 observer 批补上标记）', async () => {
+    // 用户现场路径：第一次 sync 建立 portal 时宿主卡（GuideMoreMenu）还没提交
+    // 到 DOM；修复后稳态早退前每次 sync 都重评估，卡片出现的那批 mutation
+    // 必须被追上标记。
+    const { root } = mountGuide()
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1', moreTools: 'registered' }), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(document.querySelector('div[data-dsh-guide-blocks] [data-dsh-guide-tile="more-tools"]')).not.toBeNull()
+    // 卡此时不存在：无标记。
+    expect(root.querySelector('[data-dsh-guide-more-merged]')).toBeNull()
+    // 宿主 React 此刻才把卡提交进 guide 根（真实 DOM 变更驱动下一批 sync）。
+    act(() => {
+      const card = document.createElement('div')
+      const trigger = document.createElement('button')
+      trigger.setAttribute('aria-haspopup', 'menu')
+      trigger.setAttribute('aria-expanded', 'false')
+      card.appendChild(trigger)
+      root.appendChild(card)
+    })
+    await flush()
+    expect(root.querySelector('[data-dsh-guide-more-merged]')).not.toBeNull()
+  })
+
+  it('入口胶囊内的菜单按钮（终端 Shell 选择器）不算「更多工具」卡：唯一性不被破坏', async () => {
+    const { moreCard } = mountGuide({ moreCard: true, shellPickerInEntry: true })
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => {
+      dispose = registerGuideBlocks(makeCtx({ mounted: 's1', moreTools: 'registered' }), service)
+    })
+    disposers.push(dispose)
+    await flush()
+    // 两个 aria-haspopup 按钮（卡 + Shell 选择器），但 Shell 在入口胶囊内被
+    // 结构排除 → 卡仍被识别并标记。
+    expect(moreCard?.getAttribute('data-dsh-guide-more-merged')).toBe('')
+    expect(tileKindsOf('overflow')).toEqual(['more-tools'])
+  })
+
+  it('多候选（两个卡形触发器都不在胶囊内）：零动作不标记，后续还原', async () => {
+    const { root, moreCard } = mountGuide({ moreCard: true })
+    // 第二个卡形触发器（直连子 div，非胶囊、非插件容器）→ 唯一性失败。
+    act(() => {
+      const twin = document.createElement('div')
+      const twinTrigger = document.createElement('button')
+      twinTrigger.setAttribute('aria-haspopup', 'menu')
+      twinTrigger.setAttribute('aria-expanded', 'false')
+      twin.appendChild(twinTrigger)
+      root.appendChild(twin)
+    })
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1', moreTools: 'registered' }), service) })
+    disposers.push(dispose)
+    await flush()
+    // 识别不唯一：零动作（不标记、不隐藏）。
+    expect(moreCard?.hasAttribute('data-dsh-guide-more-merged')).toBe(false)
+    expect(root.querySelector('[data-dsh-guide-more-merged]')).toBeNull()
+  })
+
+  it('稳态零写入：收敛后重复 sync 不再重写宿主卡属性（防 mutation 自激）', async () => {
+    const { root, moreCard } = mountGuide({ moreCard: true })
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1', moreTools: 'registered' }), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(moreCard?.getAttribute('data-dsh-guide-more-merged')).toBe('')
+    // 真实路径验证：观察宿主卡的标记属性，再喂几批无关 mutation（每批都会
+    // 走 sync，含稳态早退前的重评估）——收敛后必须零属性写入。
+    const attributeWrites: Array<{ attributeName: string | null }> = []
+    const watcher = new MutationObserver(records => {
+      for (const record of records) if (record.type === 'attributes') attributeWrites.push({ attributeName: record.attributeName })
+    })
+    watcher.observe(moreCard!, { attributes: true, attributeFilter: ['data-dsh-guide-more-merged'] })
+    try {
+      for (let round = 0; round < 3; round += 1) {
+        act(() => {
+          const noise = document.createElement('span')
+          noise.textContent = `noise ${round}`
+          root.appendChild(noise)
+        })
+        await flush()
+      }
+      expect(attributeWrites).toEqual([])
+      expect(moreCard?.getAttribute('data-dsh-guide-more-merged')).toBe('')
+    } finally {
+      watcher.disconnect()
+    }
   })
 
   it('guide 可见过滤：禁用/bottomOnly/hidden/editor 不出 tile，注册表翻转后同一 portal 内实时跟随', async () => {

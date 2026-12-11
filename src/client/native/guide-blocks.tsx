@@ -808,9 +808,29 @@ const GUIDE_BLOCKS_CSS = `
  * @param guideRoot - the host guide root element.
  * @returns trigger buttons outside the plugin's own portal containers.
  */
+/**
+ * The host「更多工具」card's trigger candidates: menu-semantics buttons
+ * (`aria-haspopup="menu"` + `aria-expanded`) inside the guide root, outside
+ * the plugin's portal containers, AND outside the host's ENTRY CELLS — the
+ * cells stay in the DOM (CSS-hidden only) and can carry their own menu
+ * triggers (the terminal entry's shell picker does:
+ * `dsh-client-ui-sidebar-terminal/src/client/TerminalGuide.tsx` renders
+ * `aria-haspopup="menu"` inside the entry slot), so a trigger whose
+ * guide-root direct-child wrapper contains the entry-slot marker is NOT the
+ * card. Returns the candidate list — the caller merges only when exactly one
+ * exists.
+ * @param guideRoot - the host guide root element.
+ * @returns trigger buttons that could be the「更多工具」card.
+ */
 function moreMenuTriggersOf(guideRoot: HTMLElement): Element[] {
   return [...guideRoot.querySelectorAll('button[aria-haspopup="menu"][aria-expanded]')]
-    .filter(node => node.closest('[data-dsh-guide-blocks-host]') === null)
+    .filter(node => {
+      if (node.closest('[data-dsh-guide-blocks-host]') !== null) return false
+      // 入口胶囊内部的菜单按钮（终端 Shell 选择器等）不是「更多工具」卡。
+      const wrapper = wrapperUnderGuideRoot(node, guideRoot)
+      return wrapper !== undefined
+        && wrapper.querySelector("[data-slot='sidebar.right.tab.guide.entry']") === null
+    })
 }
 
 /** 最深到 guide 根直连子节点的上溯（宿主卡的包裹层 = 触发按钮的宿主侧挂点）。 */
@@ -830,17 +850,33 @@ function wrapperUnderGuideRoot(node: Element, guideRoot: HTMLElement): Element |
  * @param guideRoot - 宿主 guide 根。
  * @param ctx - 客户端上下文（合并激活判定：slot 在册 + 至少一个可触发条目）。
  */
+/**
+ * 已打合并标记的宿主卡包裹层。写入纪律（防 mutation 自激）：只在
+ * 「未标记 → 需要标记」与「已标记 → 需要还原」两个跃迁时写 DOM，稳态下
+ * 同批重评估零写入——即便观察者将来开始监听 attributes，收敛后也无事件。
+ */
+const mergedMarkers = new WeakSet<Element>()
+
 function syncMoreToolsMerge(guideRoot: HTMLElement, ctx: Context): void {
   const triggers = moreMenuTriggersOf(guideRoot)
   const activate = triggers.length === 1 && guideMoreToolsActive(ctx)
   if (activate) {
     const wrapper = wrapperUnderGuideRoot(triggers[0]!, guideRoot)
-    if (wrapper !== undefined) wrapper.setAttribute('data-dsh-guide-more-merged', '')
+    // 已标记且仍需标记：零写入（setAttribute 同值也会成为 attributes 变更，
+    // 绝不做幂等重写——收敛后 sync 再多次也不产生 DOM 写）。
+    if (wrapper !== undefined && !mergedMarkers.has(wrapper)) {
+      wrapper.setAttribute('data-dsh-guide-more-merged', '')
+      mergedMarkers.add(wrapper)
+    }
     return
   }
-  // 识别不到（旧宿主/结构变更）或合并未激活：摘掉自己打的标记还原宿主卡。
+  // 识别不到（旧宿主/结构变更/多候选）或合并未激活：摘掉自己打的标记还原
+  // 宿主卡（只动本模块标记过的节点，未标记时零写入）。
   for (const node of guideRoot.querySelectorAll('[data-dsh-guide-more-merged]')) {
-    node.removeAttribute('data-dsh-guide-more-merged')
+    if (mergedMarkers.has(node)) {
+      node.removeAttribute('data-dsh-guide-more-merged')
+      mergedMarkers.delete(node)
+    }
   }
 }
 
@@ -910,6 +946,15 @@ export function registerGuideBlocks(ctx: Context, service: BetterSidebarService)
       removeStyle()
       return
     }
+    // 宿主「更多工具」卡的隐藏/还原必须在稳态早退**之前**评估：卡片由宿主
+    // React 在 portal 建立之后才提交到 DOM（首次 sync 时 moreMenuTriggersOf
+    // 拿不到它），此后每次 observer 批都会再走 sync——早退前的这次重评估是
+    // 卡片被追上标记的唯一时机。已挂 portal 的根才参与（分块渲染崩溃的根已
+    // 走 boundary 还原流程，不再合并）；稳态零写入（见 mergedMarkers），所以
+    // 这段早退前逻辑是纯读 + 跃迁才写，不会把早退的成本抬高。
+    for (const rootElement of guideRoots) {
+      if (portals.has(rootElement)) syncMoreToolsMerge(rootElement, ctx)
+    }
     // 稳态早退：根集合与 portal 一一对应（无新根、无孤儿、每个根都有
     // portal）时什么都不用做。这是 observer 回调的绝对多数路径——宿主
     // 流式输出期间每帧的变异批在此零成本返回，不再走 portal 遍历。
@@ -919,6 +964,7 @@ export function registerGuideBlocks(ctx: Context, service: BetterSidebarService)
     for (const rootElement of [...portals.keys()]) {
       if (!guideRoots.includes(rootElement)) unmountPortal(rootElement)
     }
+    const created: HTMLElement[] = []
     for (const rootElement of guideRoots) {
       if (portals.has(rootElement)) continue
       // 追加到 guide 根**末尾**：藏在原入口列表之后，罗盘 hero 保持在最上。
@@ -938,12 +984,10 @@ export function registerGuideBlocks(ctx: Context, service: BetterSidebarService)
       root.render(createElement(GuideBlocksBoundary, { onCrash: () => removeStyle() },
         createElement(GuideBlocks, { ctx, service })))
       portals.set(rootElement, root)
+      created.push(rootElement)
     }
-    // 宿主「更多工具」卡的隐藏/还原：只对还挂着 portal 的根做（分块渲染崩溃
-    // 的根已走 boundary 还原流程，不再合并），识别不到即零动作。
-    for (const rootElement of guideRoots) {
-      if (portals.has(rootElement)) syncMoreToolsMerge(rootElement, ctx)
-    }
+    // 新建 portal 的根在此做首次合并评估（上面的早退前一轮只覆盖已挂根）。
+    for (const rootElement of created) syncMoreToolsMerge(rootElement, ctx)
   }
 
   // rAF 合并：宿主流式输出把 documentElement 的变异按批抛来（一帧多批），
