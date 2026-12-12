@@ -1600,3 +1600,103 @@ describe('guide 大文件夹（网格样式：切换 + 渲染 + 持久化）', (
     expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
   })
 })
+
+describe('guide 大文件夹（展开浮层：标题单击展开 + 穿透点击 + 手势仲裁沿用）', () => {
+  /** 构造 pointer 事件（与组间拖动 describe 同一手法的本地副本）。 */
+  function pointerEvent(type: string, init: { clientX?: number; clientY?: number } = {}): Event {
+    if (typeof PointerEvent === 'function') {
+      return new PointerEvent(type, {
+        bubbles: true, cancelable: true, button: 0, buttons: 1,
+        pointerId: 1, pointerType: 'mouse', clientX: init.clientX ?? 0, clientY: init.clientY ?? 0,
+      })
+    }
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: 1, clientX: init.clientX ?? 0, clientY: init.clientY ?? 0 })
+    Object.defineProperty(event, 'pointerId', { value: 1 })
+    Object.defineProperty(event, 'pointerType', { value: 'mouse' })
+    return event
+  }
+
+  /** 打开某块的样式切换菜单并选一项（本地副本，见 P0 describe 的同名函数）。 */
+  async function switchStyle(groupId: string, styleLabel: string): Promise<void> {
+    const switchBtn = document.querySelector(`[data-dsh-guide-block="${groupId}"] [aria-haspopup="menu"][aria-label="${t('folderStyleSwitch')}"]`)
+    if (switchBtn === null) throw new Error(`missing style switch on ${groupId}`)
+    click(switchBtn)
+    const menu = document.body.querySelector('[role="menu"]')
+    if (menu === null) throw new Error('style menu did not open')
+    const row = [...menu.querySelectorAll('button')].find(node => node.textContent === styleLabel)
+    if (row === undefined) throw new Error(`missing style row: ${styleLabel}`)
+    click(row)
+    await flush()
+  }
+
+  /** 块标题元素。 */
+  function blockTitleEl(group: string): HTMLElement {
+    const node = document.querySelector(`div[data-dsh-guide-blocks] [data-dsh-guide-block-title="${group}"]`)
+    if (node === null) throw new Error(`missing guide block title: ${group}`)
+    return node as HTMLElement
+  }
+
+  it('标题单击展开浮层（grid3）：浮层全量成员带全名；浮层内单击直达并关闭浮层', async () => {
+    mountGuide()
+    const { service, openTab } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+    disposers.push(dispose)
+    await flush()
+    await switchStyle('quickstart', t('folderStyleGrid3'))
+    // 标题短按（非拖）= 展开（已拍板）：浮层出现，全量成员带全名标签。
+    click(blockTitleEl('quickstart'))
+    let cells = [...document.querySelectorAll('[data-dsh-guide-overlay-tile]')]
+    expect(cells.map(node => node.getAttribute('data-dsh-guide-overlay-tile'))).toEqual(['terminal', 'files', 'search'])
+    expect(cells[0]!.getAttribute('aria-label')).toBe('New terminal')
+    // 浮层内单击直达（穿透点击同语义）：search 格 → openStartLink 的 openTab，且浮层关闭。
+    click(document.querySelector('[data-dsh-guide-overlay-tile="search"]')!)
+    expect(openTab).toHaveBeenCalledWith({ type: 'search' })
+    expect(document.querySelector('[data-dsh-guide-overlay-tile]')).toBeNull()
+    // 再开一次验证浮层可重复打开。
+    click(blockTitleEl('quickstart'))
+    cells = [...document.querySelectorAll('[data-dsh-guide-overlay-tile]')]
+    expect(cells).toHaveLength(3)
+    // Esc 关闭（Modal 层）。
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(document.querySelector('[data-dsh-guide-overlay-tile]')).toBeNull()
+  })
+
+  it('样式切换按钮点击只开样式菜单，不展开浮层', async () => {
+    mountGuide()
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+    disposers.push(dispose)
+    await flush()
+    click(document.querySelector(`[data-dsh-guide-block="quickstart"] [aria-haspopup="menu"][aria-label="${t('folderStyleSwitch')}"]`)!)
+    expect(document.body.querySelector('[role="menu"]'), '样式菜单必须打开').not.toBeNull()
+    expect(document.querySelector('[data-dsh-guide-overlay-tile]'), '浮层不得误开').toBeNull()
+    // Esc 关菜单（Menu 自带 Esc；外点关闭走 pointerdown 语义，click 不触发）。
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    await flush()
+    expect(document.body.querySelector('[role="menu"]')).toBeNull()
+    expect(document.querySelector('[data-dsh-guide-overlay-tile]')).toBeNull()
+  })
+
+  it('拖拽拾起后的标题点击被吞掉（260ms/8px 仲裁沿用）：不展开浮层', async () => {
+    mountGuide()
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+    disposers.push(dispose)
+    await flush()
+    await switchStyle('quickstart', t('folderStyleGrid3'))
+    // 鼠标阈值拾起（位移 > 8px）→ 松手：swallow 窗口吞掉随后的 click。
+    act(() => { blockTitleEl('quickstart').dispatchEvent(pointerEvent('pointerdown', { clientX: 10, clientY: 10 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointermove', { clientX: 40, clientY: 40 })) })
+    act(() => { document.body.dispatchEvent(pointerEvent('pointerup', { clientX: 40, clientY: 40 })) })
+    act(() => { blockTitleEl('quickstart').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
+    expect(document.querySelector('[data-dsh-guide-overlay-tile]'), '拖完松手的点击不得展开浮层').toBeNull()
+    // swallow 窗口过期后的标题点击恢复正常展开。
+    await flush()
+    await new Promise(resolve => { setTimeout(resolve, 650) })
+    click(blockTitleEl('quickstart'))
+    expect(document.querySelector('[data-dsh-guide-overlay-tile]'), '窗口外的标题点击必须展开').not.toBeNull()
+  })
+})

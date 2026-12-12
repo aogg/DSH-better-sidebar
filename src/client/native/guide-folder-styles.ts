@@ -28,10 +28,11 @@ export const FOLDER_STYLE_DEFAULT: FolderStyleId = 'list'
 export const FOLDER_STYLE_IDS: readonly FolderStyleId[] = ['list', 'grid2', 'grid3', 'hero', 'row', 'auto']
 
 /**
- * 样式切换菜单的清单（只列**已实现**的样式，按切换顺序）。P0：`list`（现状
- * 默认）+ `grid3` 九宫格；P1 扩展 grid2/hero/row；P2 扩展 auto。
+ * 样式切换菜单的清单（只列**已实现**的样式，按切换顺序；也是渲染层的
+ * 「已实现」判定源，见 resolveRenderedFolderStyle）。P0：`list`（现状默认）
+ * + `grid3` 九宫格；P1 扩展 grid2/hero/row；P2 扩展 auto。
  */
-export const FOLDER_STYLE_MENU_IDS: readonly FolderStyleId[] = ['list', 'grid3']
+export const FOLDER_STYLE_MENU_IDS: readonly FolderStyleId[] = ['list', 'grid2', 'grid3', 'hero', 'row']
 
 const STYLE_IDS_SET: ReadonlySet<string> = new Set(FOLDER_STYLE_IDS)
 

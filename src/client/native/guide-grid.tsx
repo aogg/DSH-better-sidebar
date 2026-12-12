@@ -9,8 +9,12 @@
  * （260ms/8px + click 吞掉窗口），格上挂着与列表行相同的
  * `data-dsh-guide-tile` 锚。
  *
- * 列数来自 planFolderGrid 的规划（guide-folder-styles.ts）；P0 支持
- * `grid3`（`list` 由调用方渲染），P1 扩展 grid2/hero/row，P2 扩展 auto。
+ * 溢出（方案 §3）：预览容量来自 planFolderGrid（guide-folder-styles.ts）——
+ * 有溢出时可见成员格 = 容量 − 1，最后一个格位是独立的「+N」展开格（成员格
+ * 点击 = 直达，+N 格点击 = 展开浮层，两者不打架）；`row` 的 +N 是行尾胶囊，
+ * 同语义。`hero` 是 1 大 + 小格堆叠的特形布局。
+ *
+ * P1 支持 `grid3`/`grid2`/`hero`/`row`（`list` 由调用方渲染）；P2 扩展 auto。
  */
 import type { CSSProperties, ReactNode } from 'react'
 import type { GuideGroupId } from './guide-groups.ts'
@@ -44,7 +48,7 @@ export interface FolderGridBeginSession {
 export interface FolderGridProps {
   /** 所属文件夹组 id（落点判定与持久化键由调用方持有，这里只透传给格锚）。 */
   groupId: GuideGroupId
-  /** 文件夹样式（已 resolve 过：合法白名单值）。 */
+  /** 文件夹样式（已 resolve 过：合法且本构建已实现的白名单值）。 */
   style: FolderStyleId
   /** 渲染顺序里的成员（调用方已按 kindOrders 排好）。 */
   tiles: readonly FolderGridTile[]
@@ -52,6 +56,10 @@ export interface FolderGridProps {
   beginSession: FolderGridBeginSession
   /** 点击路由（直达 / 二级菜单，含吞掉窗口）。 */
   onTileClick(tile: FolderGridTile, event: React.MouseEvent<HTMLElement>): void
+  /** 「+N」展开格点击 = 展开文件夹浮层（guide-blocks 持有浮层状态）。 */
+  onExpand(groupId: GuideGroupId): void
+  /** +N 格的无障碍文案（含完整数字，词典插值）。 */
+  moreAriaLabel(overflow: number): string
   /** 拖动中态（半透明指示）。 */
   draggingKind?: string
   /** 落点锚 kind 与先后（指示线画在该格的上/下缘）。 */
@@ -59,48 +67,129 @@ export interface FolderGridProps {
   dropAfter?: boolean
 }
 
+/** FolderGridProps 去掉本组件才关心的派生参数（透传给单元格组件用）。 */
+type CellEnv = Omit<FolderGridProps, 'tiles' | 'style'>
+
 /** 该格当前的落点/拖动类名拼接。 */
-function cellClassName(tile: FolderGridTile, props: FolderGridProps): string {
+function cellClassName(tile: FolderGridTile, env: CellEnv): string {
   const parts = [css.folderCell]
-  if (props.draggingKind === tile.kind) parts.push(css.folderCellDragging)
-  if (props.dropAnchorKind === tile.kind) {
-    parts.push(props.dropAfter === true ? css.folderCellDropAfter : css.folderCellDropBefore)
+  if (env.draggingKind === tile.kind) parts.push(css.folderCellDragging)
+  if (env.dropAnchorKind === tile.kind) {
+    parts.push(env.dropAfter === true ? css.folderCellDropAfter : css.folderCellDropBefore)
   }
   return parts.join(' ')
 }
 
 /**
- * 网格样式的文件夹体。P0 只接 `grid3`（3×3，成员全量、3 列流动）；其余非
- * list 样式在 P1/P2 扩展——未实现的 id 不会到达这里（切换菜单只列已实现的
- * 样式，见 guide-folder-styles 的菜单清单）。
- * @param props - 文件夹、样式与手势/点击路由。
+ * 成员图标格（穿透点击的载体）：网格/行共用——点击直达，拖拽拾起沿用
+ * guide-blocks 仲裁；仅图标（`hero` 大格带标签），全名走 `title` 悬停。
+ */
+function MemberCell(props: { tile: FolderGridTile; env: CellEnv; iconSize: number; variant?: 'heroMain' | 'heroSmall' | 'rowCell' }): ReactNode {
+  const { tile, env, iconSize, variant } = props
+  const variantClass = variant === 'heroMain' ? css.heroMain
+    : variant === 'heroSmall' ? css.heroSmall
+    : variant === 'rowCell' ? css.rowCell
+    : ''
+  return (
+    <button
+      type="button"
+      className={[cellClassName(tile, env), variantClass].filter(Boolean).join(' ')}
+      data-dsh-guide-tile={tile.kind}
+      title={tile.label()}
+      aria-label={tile.label()}
+      onPointerDown={(event) => { env.beginSession({ type: 'tile', kind: tile.kind }, event) }}
+      onClick={(event) => { env.onTileClick(tile, event) }}
+    >
+      <span className={css.folderCellIcon} aria-hidden="true">{tile.icon?.(iconSize)}</span>
+      {variant === 'heroMain' && <span className={css.folderCellLabel} aria-hidden="true">{tile.label()}</span>}
+    </button>
+  )
+}
+
+/**
+ * 「+N」展开格（方案 §3：独立格位——成员格点击=直达，+N 格点击=展开浮层，
+ * 两者不打架）。它不是成员、不发拖拽会话、不带 tile 锚：指针落点保持「块」
+ * 语义（空白区不拦截的延伸——点它只开浮层）。shape 选格形：默认方格（网格），
+ * `compact` = row 行尾胶囊，`small` = hero 堆叠小格。
+ */
+function MoreCell(props: { groupId: GuideGroupId; overflow: number; env: CellEnv; shape?: 'compact' | 'small' }): ReactNode {
+  const { groupId, overflow, env, shape } = props
+  const aria = env.moreAriaLabel(overflow)
+  return (
+    <button
+      type="button"
+      className={[css.folderCell, css.folderCellMore, shape === 'compact' ? css.folderCellMoreCompact : shape === 'small' ? css.heroSmall : ''].filter(Boolean).join(' ')}
+      data-dsh-guide-folder-more={groupId}
+      title={aria}
+      aria-label={aria}
+      onClick={(event) => {
+        event.stopPropagation()
+        env.onExpand(groupId)
+      }}
+    >
+      <span className={css.folderCellMoreText} aria-hidden="true">+{overflow}</span>
+    </button>
+  )
+}
+
+/**
+ * 网格样式的文件夹体。P1 接 `grid3`（3×3）/`grid2`（2×2）/`hero`（1 大 +
+ * 小格堆叠）/`row`（横排 + 行尾 +N 胶囊，局部 pan-x 横滑优先——已决）；
+ * 其余非 list 样式在 P2 扩展——未实现的 id 不会到达这里（切换菜单只列已
+ * 实现的样式，见 guide-folder-styles 的菜单清单）。
+ * @param props - 文件夹、样式与手势/点击/展开路由。
  * @returns 文件夹体的网格（不含标题行——标题行由 guide-blocks 渲染）。
  */
 export function FolderGrid(props: FolderGridProps): ReactNode {
-  const { groupId, style, tiles, beginSession, onTileClick, draggingKind, dropAnchorKind, dropAfter } = props
+  const { groupId, style, tiles, onExpand, moreAriaLabel } = props
+  const env: CellEnv = {
+    groupId,
+    beginSession: props.beginSession,
+    onTileClick: props.onTileClick,
+    onExpand,
+    moreAriaLabel,
+    ...(props.draggingKind !== undefined ? { draggingKind: props.draggingKind } : {}),
+    ...(props.dropAnchorKind !== undefined ? { dropAnchorKind: props.dropAnchorKind } : {}),
+    ...(props.dropAfter !== undefined ? { dropAfter: props.dropAfter } : {}),
+  }
   const plan = planFolderGrid(style, tiles.length)
+  const visible = tiles.slice(0, plan.memberSlots)
+  const more = plan.hasMore
+    ? <MoreCell groupId={groupId} overflow={plan.overflow} env={env} />
+    : null
+  if (style === 'hero') {
+    // 突出首图标：左侧大格（首成员 + 标签），右侧小格堆叠（含 +N 小格）。
+    const [main, ...smalls] = visible
+    return (
+      <div className={[css.folderGrid, css.folderGridHero].join(' ')}>
+        {main !== undefined && <MemberCell tile={main} env={env} iconSize={28} variant="heroMain" />}
+        <div className={css.heroStack}>
+          {smalls.map(tile => <MemberCell key={tile.kind} tile={tile} env={env} iconSize={16} variant="heroSmall" />)}
+          {plan.hasMore && <MoreCell groupId={groupId} overflow={plan.overflow} env={env} shape="small" />}
+        </div>
+      </div>
+    )
+  }
+  if (style === 'row') {
+    // 横排预览：1×N 横排（溢出横向滚动看全部——局部 pan-x 横滑优先），行尾 +N 胶囊。
+    return (
+      <div className={[css.folderGrid, css.folderGridRow].join(' ')}>
+        {visible.map(tile => <MemberCell key={tile.kind} tile={tile} env={env} iconSize={22} variant="rowCell" />)}
+        {plan.hasMore && <MoreCell groupId={groupId} overflow={plan.overflow} env={env} shape="compact" />}
+      </div>
+    )
+  }
+  // grid2（2 列）/ grid3（3 列）：CSS 变体给列数；auto（P2）按规划内联列数。
   const gridStyle: CSSProperties | undefined = style === 'auto'
     ? { gridTemplateColumns: `repeat(${Math.max(1, plan.columns)}, minmax(0, 1fr))` }
     : undefined
   return (
     <div
-      className={[css.folderGrid, style === 'grid3' ? css.folderGridGrid3 : ''].filter(Boolean).join(' ')}
+      className={[css.folderGrid, style === 'grid2' ? css.folderGridGrid2 : style === 'grid3' ? css.folderGridGrid3 : ''].filter(Boolean).join(' ')}
       style={gridStyle}
     >
-      {tiles.map(tile => (
-        <button
-          key={tile.kind}
-          type="button"
-          className={cellClassName(tile, { groupId, style, tiles, beginSession, onTileClick, draggingKind, dropAnchorKind, dropAfter })}
-          data-dsh-guide-tile={tile.kind}
-          title={tile.label()}
-          aria-label={tile.label()}
-          onPointerDown={(event) => { beginSession({ type: 'tile', kind: tile.kind }, event) }}
-          onClick={(event) => { onTileClick(tile, event) }}
-        >
-          <span className={css.folderCellIcon} aria-hidden="true">{tile.icon?.(24)}</span>
-        </button>
-      ))}
+      {visible.map(tile => <MemberCell key={tile.kind} tile={tile} env={env} iconSize={24} />)}
+      {more}
     </div>
   )
 }

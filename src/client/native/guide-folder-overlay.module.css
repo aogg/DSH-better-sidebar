@@ -1,0 +1,74 @@
+/*
+ * 文件夹展开浮层的样式（guide-folder-overlay.tsx 的伴随样式）。
+ *
+ * 皮肤契约（指南 §12）：颜色一律走 `--dsw-alias-*` 令牌，本模块零字面量
+ * （tests/theme.spec.ts 抓 `color:` 字面量）。放大版网格（方案 §4 P1）：
+ * 列数随浮层宽自适应（auto-fill），行全量、带文字标签与快捷键键帽——
+ * `list` 样式的文字完整契约在浮层里同样保留。
+ */
+
+/* 浮层卡片：宽度上限（大文件夹不无限拉宽，网格列数随宽自适应）。 */
+.folderOverlayCard {
+  max-width: min(560px, 92vw);
+}
+
+/* 浮层体：卡片内一版放大网格，列宽下限 72px、随浮层宽自适应列数。 */
+.overlayGrid {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
+  max-height: 60vh;
+  padding: 4px;
+  overflow-y: auto;
+}
+
+/* 浮层成员格：真按钮（穿透点击同款语义——点击直达），上图标下标签。 */
+.overlayCell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 72px;
+  padding: 8px 4px 6px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+  touch-action: pan-y;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.overlayCell:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-label-dimmed);
+  color: var(--dsw-alias-label-primary);
+}
+
+.overlayCell:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l4);
+  outline-offset: 1px;
+}
+
+.overlayCellIcon {
+  display: inline-flex;
+  flex: none;
+}
+
+/* 浮层里的全名标签：单行省略（完整契约由 title 悬停与 aria-label 兜底）。 */
+.overlayCellLabel {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 快捷键键帽：`list` 样式与浮层显示（现状契约不回退），空间不够时收进省略。 */
+.overlayCellKeys {
+  max-width: 100%;
+  overflow: hidden;
+}

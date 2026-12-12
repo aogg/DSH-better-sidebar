@@ -117,6 +117,7 @@ import { pointerMenuAnchor } from '../menu-anchor.ts'
 import { FOLDER_STYLE_LABEL_KEY, FOLDER_STYLE_MENU_IDS, isFolderStyleId, resolveRenderedFolderStyle } from './guide-folder-styles.ts'
 import { guideAssignStyle, resolveFolderStyle } from './guide-groups.ts'
 import { FolderGrid } from './guide-grid.tsx'
+import { FolderOverlay } from './guide-folder-overlay.tsx'
 import css from './guide-blocks.module.css'
 import gridCss from './guide-grid.module.css'
 
@@ -460,6 +461,8 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
   const [tileMenu, setTileMenu] = useState<{ x: number; y: number; items: GuideTileMenuItem[] } | undefined>()
   /** 已打开的样式切换菜单（锚点 = 布局按钮点击点）。 */
   const [styleMenu, setStyleMenu] = useState<{ groupId: GuideGroupId; x: number; y: number } | undefined>()
+  /** 已展开的文件夹浮层（入口：标题单击 /「+N」格；Esc/外点关闭由 Modal 承担）。 */
+  const [expandedGroup, setExpandedGroup] = useState<GuideGroupId | undefined>(undefined)
   const sessionRef = useRef<DragSession | undefined>(undefined)
   /** Mirror of the latest groups state — a drag session outlives renders, so
    *  its landing must compute from the CURRENT state, not the closure. */
@@ -720,12 +723,19 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
             className={blockClassName(block, empty)}
             aria-label={block.title}
           >
-            {/* 块标题本身就是拖动把手（块排序），行尾是样式切换按钮（阻断拖动
-                把手的指针流，点击弹单选菜单）；标题短按（非拖）是展开入口（P1）。 */}
+            {/* 块标题本身就是拖动把手（块排序）：短按（非拖）= 展开文件夹浮层
+                （已拍板：点标题单击展开，260ms 按住仍是把手——拾起过的点击被
+                swallow 窗口吞掉，不会误开浮层）；行尾样式切换按钮阻断指针流，
+                点击弹单选菜单。 */}
             <div
               className={css.blockTitle}
               data-dsh-guide-block-title={block.id}
               onPointerDown={(event) => { beginSession({ type: 'block', group: block.id }, event) }}
+              onClick={(event) => {
+                if (Date.now() < swallowClickUntilRef.current) return
+                event.stopPropagation()
+                setExpandedGroup(block.id)
+              }}
             >{block.title}
               <button
                 type="button"
@@ -747,6 +757,8 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
                 tiles={block.tiles}
                 beginSession={beginSession}
                 onTileClick={onTileClick}
+                onExpand={setExpandedGroup}
+                moreAriaLabel={(overflow) => t('folderOverflowAria', { count: overflow })}
                 draggingKind={dragging?.type === 'tile' ? dragging.kind : undefined}
                 dropAnchorKind={dragging?.type === 'tile' && dropMarker !== undefined && dropMarker.group === block.id ? dropMarker.anchorKind : undefined}
                 dropAfter={dropMarker !== undefined && dropMarker.group === block.id ? dropMarker.after : undefined}
@@ -799,6 +811,25 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
           anchor={<span />}
         />
       )}
+      {/* 文件夹展开浮层（P1）：标题单击 /「+N」格打开；放大版网格全量成员、
+          带文字与键帽，格内单击直达（menu tile 先关浮层再弹二级菜单，避免
+          Esc 归属歧义）；Esc/外点关闭 + 焦点还原由 Modal 承担（回焦）。 */}
+      {expandedGroup !== undefined && (() => {
+        const expanded = blocks.find(block => block.id === expandedGroup)
+        if (expanded === undefined) return null
+        return (
+          <FolderOverlay
+            open
+            title={expanded.title}
+            tiles={expanded.tiles}
+            onTileClick={(tile, event) => {
+              setExpandedGroup(undefined)
+              onTileClick(tile, event)
+            }}
+            onClose={() => { setExpandedGroup(undefined) }}
+          />
+        )
+      })()}
       {/* 「更多工具」的二级菜单：portal 到 body，锚点=点击点（pointerMenuAnchor
           的双代锚点——0.2.0 读 getAnchorRect、0.2.2 读 anchorPoint）；选行执行
           并关闭，点外部/Esc 由 Menu 的 onClose 关闭。 */}

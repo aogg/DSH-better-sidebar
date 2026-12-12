@@ -8,7 +8,7 @@
  * 家族（升级零变化的那份 DOM），不在这里重复。
  */
 
-/* 预览网格：列数由样式变体给（九宫格 3 列）。 */
+/* 预览网格：列数由样式变体给（九宫格 3 列 / 四宫格 2 列；auto 由内联样式给）。 */
 .folderGrid {
   display: grid;
   gap: 4px;
@@ -16,6 +16,10 @@
 
 .folderGridGrid3 {
   grid-template-columns: repeat(3, 1fr);
+}
+
+.folderGridGrid2 {
+  grid-template-columns: repeat(2, 1fr);
 }
 
 /* 图标格：真按钮（穿透点击的载体——点击直达成员页面），列内居中。 */
@@ -78,4 +82,91 @@
 .folderCellIcon {
   display: inline-flex;
   flex: none;
+}
+
+/* 网格格子的悬停全名标签：hero 大格在图标下方常显一行（11px 省略——
+   网格样式文字悬停显示是已决口径，hero 的「突出首图标带标签」是方案 §3
+   的规格例外）；其余格子仍仅图标、全名走 title 悬停。 */
+.folderCellLabel {
+  max-width: 100%;
+  overflow: hidden;
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.2;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* 突出首图标（hero）：左大格 + 右小格堆叠（方案 §3：大格 56px 带标签，
+   小格 24px 仅图标）。 */
+.folderGridHero {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.heroMain {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 64px;
+}
+
+.heroStack {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.heroSmall {
+  width: 28px;
+  min-height: 28px;
+  padding: 2px;
+  border-radius: 8px;
+}
+
+/* 横排预览（row）：1×N 横排，溢出横向滚动（拍板：横滑优先——局部 pan-x
+   覆盖，文件夹体外仍 pan-y）。 */
+.folderGridRow {
+  display: flex;
+  overflow-x: auto;
+  gap: 4px;
+  padding-bottom: 2px;
+  touch-action: pan-x;
+}
+
+.rowCell {
+  flex: none;
+  width: 44px;
+  min-height: 44px;
+  padding: 4px 2px;
+  border-radius: 10px;
+  touch-action: pan-x;
+}
+
+/* 「+N」展开格（独立格位，方案 §3）：成员格点击=直达、+N 格点击=展开浮层，
+   两者不打架。观感与成员格同族但弱化（虚线边 + 次要色）。 */
+.folderCellMore {
+  border-style: dashed;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.folderCellMore:hover {
+  border-style: solid;
+}
+
+.folderCellMoreText {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+/* row 的行尾 +N 胶囊：窄身横排，不再是方形格。 */
+.folderCellMoreCompact {
+  align-self: center;
+  width: auto;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 2px 8px;
+  border-radius: 999px;
 }
