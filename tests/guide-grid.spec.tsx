@@ -153,6 +153,80 @@ describe('FolderGrid（网格样式渲染）', () => {
   })
 })
 
+describe('FolderGrid（auto 自适应样式，P2）', () => {
+  it('auto 列数按成员数自适应（内联 grid-template-columns）：1 个→1 列、2 个→2 列、≥3 个→3 列', () => {
+    const one = mountGrid(gridEnv({ style: 'auto', tiles: fakeTiles(1) }))
+    const gridOne = one.container.querySelector<HTMLElement>('[class*="folderGrid"]')!
+    expect(gridOne.style.gridTemplateColumns).toBe('repeat(1, minmax(0, 1fr))')
+    one.unmount()
+    const two = mountGrid(gridEnv({ style: 'auto', tiles: fakeTiles(2) }))
+    expect(two.container.querySelector<HTMLElement>('[class*="folderGrid"]')!.style.gridTemplateColumns).toBe('repeat(2, minmax(0, 1fr))')
+    two.unmount()
+    const four = mountGrid(gridEnv({ style: 'auto', tiles: fakeTiles(4) }))
+    expect(four.container.querySelector<HTMLElement>('[class*="folderGrid"]')!.style.gridTemplateColumns).toBe('repeat(3, minmax(0, 1fr))')
+    expect(memberKinds(four.container)).toEqual(['tile-1', 'tile-2', 'tile-3', 'tile-4'])
+    four.unmount()
+  })
+
+  it('auto 溢出与九宫格同容量（9）：12 成员 → 8 成员格 + 「+N」展开格', () => {
+    const view = mountGrid(gridEnv({ style: 'auto', tiles: fakeTiles(12) }))
+    expect(memberKinds(view.container)).toHaveLength(8)
+    const more = moreCell(view.container)!
+    expect(more.getAttribute('aria-label')).toBe(t('folderOverflowAria', { count: 4 }))
+    view.unmount()
+  })
+})
+
+describe('FolderGrid（方向键网格导航，P2）', () => {
+  /** dispatch 一个方向键 keydown 到指定成员格（冒泡到容器被 React 接住）。 */
+  function pressArrow(view: RenderedRoot, kind: string, key: string): void {
+    const cell = view.container.querySelector<HTMLElement>(`[data-dsh-guide-tile="${kind}"]`)
+    if (cell === null) throw new Error(`missing cell: ${kind}`)
+    act(() => {
+      cell.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+  }
+
+  it('grid3：←→±1、↑↓±列数（3 列），端点收拢不环绕；Enter 打开不在此拦截', () => {
+    const view = mountGrid(gridEnv({ style: 'grid3', tiles: fakeTiles(7) }))
+    const cellOf = (index: number): HTMLElement =>
+      view.container.querySelectorAll<HTMLElement>('[data-dsh-guide-tile]')[index]!
+    cellOf(0).focus()
+    pressArrow(view, 'tile-1', 'ArrowRight')
+    expect(document.activeElement).toBe(cellOf(1))
+    pressArrow(view, 'tile-2', 'ArrowDown')
+    expect(document.activeElement).toBe(cellOf(4)) // 1 + 3 列 = 4
+    pressArrow(view, 'tile-5', 'ArrowRight')
+    expect(document.activeElement).toBe(cellOf(5))
+    pressArrow(view, 'tile-6', 'ArrowUp')
+    expect(document.activeElement).toBe(cellOf(2)) // 5 − 3 列 = 2
+    view.unmount()
+  })
+
+  it('端点收拢：首格 ArrowLeft / 末格 ArrowDown 都停在边界', () => {
+    const view = mountGrid(gridEnv({ style: 'grid3', tiles: fakeTiles(7) }))
+    const cells = view.container.querySelectorAll<HTMLElement>('[data-dsh-guide-tile]')
+    cells[0]!.focus()
+    pressArrow(view, 'tile-1', 'ArrowLeft')
+    expect(document.activeElement).toBe(cells[0])
+    cells[6]!.focus()
+    pressArrow(view, 'tile-7', 'ArrowDown')
+    expect(document.activeElement).toBe(cells[6])
+    view.unmount()
+  })
+
+  it('row 横排：方向键退化为 DOM 序线性左右移动', () => {
+    const view = mountGrid(gridEnv({ style: 'row', tiles: fakeTiles(4) }))
+    const cells = view.container.querySelectorAll<HTMLElement>('[data-dsh-guide-tile]')
+    cells[1]!.focus()
+    pressArrow(view, 'tile-2', 'ArrowRight')
+    expect(document.activeElement).toBe(cells[2])
+    pressArrow(view, 'tile-3', 'ArrowLeft')
+    expect(document.activeElement).toBe(cells[1])
+    view.unmount()
+  })
+})
+
 describe('FolderOverlay（展开浮层）', () => {
   it('全量成员渲染：上图标下全名标签、键帽保留；格内单击直达（onTileClick）', () => {
     const onTileClick = vi.fn()

@@ -22,6 +22,14 @@
   grid-template-columns: repeat(2, 1fr);
 }
 
+/* 空块的网格化容器（P2）：所有网格样式下空块统一渲染「暂无入口」提示，
+   给最小命中高度，块照旧当拖动落点（不塌成 0）。 */
+.folderGridEmpty {
+  min-height: 46px;
+  align-content: start;
+  padding: 4px 2px;
+}
+
 /* 图标格：真按钮（穿透点击的载体——点击直达成员页面），列内居中。 */
 .folderCell {
   position: relative;

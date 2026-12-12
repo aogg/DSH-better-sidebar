@@ -751,6 +751,14 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
               >{t(FOLDER_STYLE_LABEL_KEY[folderStyle])}</button>
             </div>
             {folderStyle !== 'list' ? (
+              empty ? (
+                // 空块网格化呈现（P2，方案 §7）：所有网格样式下统一渲染现有
+                // 「暂无入口」提示（文案与 data-dsh-guide-empty 锚不变，块仍是
+                // 拖动落点）；网格容器给最小高度，提示不塌成 0。
+                <div className={[gridCss.folderGrid, gridCss.folderGridEmpty].join(' ')}>
+                  <div className={css.blockEmptyHint} data-dsh-guide-empty={block.id}>{t('guideEmptyGroup')}</div>
+                </div>
+              ) : (
               <FolderGrid
                 groupId={block.id}
                 style={folderStyle}
@@ -763,6 +771,7 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
                 dropAnchorKind={dragging?.type === 'tile' && dropMarker !== undefined && dropMarker.group === block.id ? dropMarker.anchorKind : undefined}
                 dropAfter={dropMarker !== undefined && dropMarker.group === block.id ? dropMarker.after : undefined}
               />
+              )
             ) : (
             <div className={css.blockGrid}>
               {empty ? (

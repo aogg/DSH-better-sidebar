@@ -27,6 +27,7 @@ import { createElement } from 'react'
 import { setupReactAct } from './test-utils.ts'
 import { registerGuideBlocks } from '../src/client/native/guide-blocks.tsx'
 import { t } from '../src/client/locales.ts'
+import type { CopyKey } from '../src/client/locales.ts'
 import type { BetterSidebarService, TabDescriptor } from '../src/client/service.ts'
 import type { Context } from '../src/context-types.ts'
 
@@ -1698,5 +1699,44 @@ describe('guide 大文件夹（展开浮层：标题单击展开 + 穿透点击 
     await new Promise(resolve => { setTimeout(resolve, 650) })
     click(blockTitleEl('quickstart'))
     expect(document.querySelector('[data-dsh-guide-overlay-tile]'), '窗口外的标题点击必须展开').not.toBeNull()
+  })
+
+  it('空块网格化呈现（P2）：空块切网格样式仍有「暂无入口」提示（锚不变，仍是拖动落点）', async () => {
+    mountGuide()
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+    disposers.push(dispose)
+    await flush()
+    await switchStyle('overflow', t('folderStyleGrid3'))
+    // overflow 块空：网格容器内保留现有提示与 data 锚（块照旧可当落点）。
+    const hint = document.querySelector('div[data-dsh-guide-blocks] section[data-dsh-guide-block="overflow"] [data-dsh-guide-empty="overflow"]')
+    expect(hint, '网格样式下空块必须保留空态提示').not.toBeNull()
+    expect(hint!.textContent).toContain(t('guideEmptyGroup'))
+    expect(hint!.closest('[class*="folderGrid"]'), '提示应挂在网格容器内').not.toBeNull()
+  })
+
+  it('样式菜单六项齐备（P2）：含「自动」；选择 auto 后内联列数生效', async () => {
+    mountGuide()
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+    disposers.push(dispose)
+    await flush()
+    click(document.querySelector(`[data-dsh-guide-block="quickstart"] [aria-haspopup="menu"][aria-label="${t('folderStyleSwitch')}"]`)!)
+    const menu = document.body.querySelector('[role="menu"]')
+    expect(menu, '样式菜单必须打开').not.toBeNull()
+    const styleKeys: readonly CopyKey[] = ['folderStyleList', 'folderStyleGrid2', 'folderStyleGrid3', 'folderStyleHero', 'folderStyleRow', 'folderStyleAuto']
+    for (const key of styleKeys) {
+      expect(menu!.textContent).toContain(t(key))
+    }
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    await flush()
+    // 选 auto：quickstart 3 成员 → 3 列网格（内联列数由 planFolderGrid 规划）。
+    await switchStyle('quickstart', t('folderStyleAuto'))
+    const grid = document.querySelector<HTMLElement>('div[data-dsh-guide-blocks] section[data-dsh-guide-block="quickstart"] [class*="folderGrid"]')
+    expect(grid, 'auto 必须渲染网格').not.toBeNull()
+    expect(grid!.style.gridTemplateColumns).toBe('repeat(3, minmax(0, 1fr))')
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
   })
 })

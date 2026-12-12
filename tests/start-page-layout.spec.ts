@@ -37,6 +37,7 @@ function ruleBody(css: string, selector: string): string {
 
 const startLinks = declarationsOf(readFileSync('src/client/sidebar/start-links.module.css', 'utf8'))
 const guideBlocks = declarationsOf(readFileSync('src/client/native/guide-blocks.module.css', 'utf8'))
+const guideGrid = declarationsOf(readFileSync('src/client/native/guide-grid.module.css', 'utf8'))
 
 describe('hero 快捷入口：平铺 + 不截断标题', () => {
   it('入口行是自动换行的平铺（flex-wrap），不是固定列网格', () => {
@@ -103,5 +104,23 @@ describe('guide 分组块：桌面栅格容器（大文件夹）+ 不截断入�
     // 触摸纵向滚动语义保留（手势被浏览器接管 → pointercancel）。
     expect(guideBlocks).toMatch(/touch-action:\s*pan-y/)
     expect(ruleBody(guideBlocks, '.blockTitle')).toMatch(/cursor:\s*grab/)
+  })
+})
+
+describe('guide 大文件夹网格（触摸手势契约，P2 核对钉死）', () => {
+  it('网格格 pan-y（纵滚让渡、拖动 pointercancel 无损）；横排家族局部 pan-x（横滑优先——已决）', () => {
+    // 网格格子与列表行同一纵向语义：拖拽/穿透判定的 260ms/8px 仲裁不动。
+    expect(ruleBody(guideGrid, '.folderCell')).toMatch(/touch-action:\s*pan-y/)
+    // 横排样式横滑优先（拍板 §11-7）：行容器与行内格子都 pan-x。
+    expect(ruleBody(guideGrid, '.folderGridRow')).toMatch(/touch-action:\s*pan-x/)
+    expect(ruleBody(guideGrid, '.rowCell')).toMatch(/touch-action:\s*pan-x/)
+    // 浮层成员格（真按钮）同为 pan-y。
+    const overlayGrid = declarationsOf(readFileSync('src/client/native/guide-folder-overlay.module.css', 'utf8'))
+    expect(ruleBody(overlayGrid, '.overlayCell')).toMatch(/touch-action:\s*pan-y/)
+  })
+
+  it('拖动视觉态与落点指示线在网格格上同样只用令牌上色', () => {
+    expect(guideGrid).toMatch(/\.folderCellDropBefore::before[\s\S]*?background:\s*var\(--dsw-alias-/)
+    expect(guideGrid).toMatch(/\.folderCellDropAfter::after[\s\S]*?background:\s*var\(--dsw-alias-/)
   })
 })
