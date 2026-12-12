@@ -6,9 +6,12 @@
  *    标题 nowrap 且**不做省略号截断**（用户明确不要 "…"）。
  *    历史两版的反例一并钉住：auto-fill + minmax（每块过窄 → 全截断）与
  *    repeat(2, …)（竖排两列）都不许回来。
- * 2. 侧边栏 guide 起始页分组块（src/client/native/guide-blocks.module.css）的
- *    块宽按内容自适应：块至少容纳该组最宽入口（min-width: min-content），
- *    一行放几个由容器宽度决定，放不下换行；入口文字同样不许省略号截断；
+ * 2. 侧边栏 guide 起始页分组块（src/client/native/guide-blocks.module.css）在
+ *    大文件夹方案（docs/plans/2026-12-12-launcher-folder-grid.md §2.1）下换成
+ *    **桌面栅格容器**：CSS Grid `auto-fill + minmax(240px, 1fr)`，列数随容器
+ *    宽度自适应，960px 上限保留居中；块 = 栅格里的文件夹格子（占满自己的列、
+ *    同行等高），不再按最宽入口行撑宽；
+ *    `list` 样式的入口行文字同样不许省略号截断；
  *    旧的「140px 下限 + ≤443px 落单末块跨行」规则必须删干净，别留冲突。
  *
  * 颜色令牌契约在 tests/theme.spec.ts 里统一抓，本文件只管几何/截断规则。
@@ -64,14 +67,19 @@ describe('hero 快捷入口：平铺 + 不截断标题', () => {
   })
 })
 
-describe('guide 分组块：块宽按内容自适应 + 不截断入口文字', () => {
-  it('容器是自动换行的 flex 流，块至少容纳自己最宽的一行入口', () => {
+describe('guide 分组块：桌面栅格容器（大文件夹）+ 不截断入口文字', () => {
+  it('容器是桌面栅格（CSS Grid auto-fill 列，960px 上限保留），块占栅格格子', () => {
     const container = ruleBody(guideBlocks, '.container')
-    expect(container).toMatch(/display:\s*flex/)
-    expect(container).toMatch(/flex-wrap:\s*wrap/)
+    expect(container).toMatch(/display:\s*grid/)
+    expect(container).toMatch(/grid-template-columns:\s*repeat\(auto-fill,\s*minmax\(240px,\s*1fr\)\)/)
+    // 超宽面板 960px 上限保留（已决）：居中观感不丢。
+    expect(container).toMatch(/max-width:\s*960px/)
     expect(container).not.toMatch(/auto-fit/)
+    // 块 = 栅格里的文件夹格子：flex 时代的自适应宽（flex / min-width:min-content）
+    // 随 flex 容器作废，min-width: 0 允许列内收缩。
     const block = ruleBody(guideBlocks, '.block')
-    expect(block).toMatch(/min-width:\s*min-content/)
+    expect(block).not.toMatch(/flex:\s*1/)
+    expect(block).toMatch(/min-width:\s*0/)
     expect(block).toMatch(/max-width:\s*100%/)
     // 旧口径的 140px 下限 / 三轨推导不许残留。
     expect(guideBlocks).not.toMatch(/minmax\(140px/)

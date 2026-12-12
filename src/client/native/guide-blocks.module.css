@@ -29,23 +29,21 @@
 
 .container {
   width: 100%;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: stretch;
-  /* 超宽面板下网格不无限拉伸，保持居中观感。 */
+  /* 桌面栅格容器（方案 §2.1）：文件夹占栅格格子，列数随容器宽度自适应
+     （auto-fill + minmax 列宽下限 240px），超宽面板 960px 上限保持居中。 */
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
   max-width: 960px;
   margin: 0 auto;
-  gap: 12px;
   padding: 4px 0 8px;
 }
 
 .block {
-  /* flex-basis auto = 该组最宽入口的 max-content 宽（文字不被隐藏）；
-     flex-grow 让同行块铺满可用宽度；放不下时换行。 */
-  flex: 1 1 auto;
-  /* 内容下限：块永远至少能完整显示自己最宽的一行入口。 */
-  min-width: min-content;
+  /* 栅格下块 = 一个文件夹格子：占满自己的列，同行等高（Grid 默认 stretch）。
+     原 flex 自适应宽（flex:1 1 auto / min-width:min-content）随 flex 容器
+     一起作废——文件夹宽度由栅格列宽决定，不再按最宽入口行撑宽。 */
+  min-width: 0;
   max-width: 100%;
   position: relative;
   border: 1px solid var(--dsw-alias-border-l2);
@@ -71,8 +69,13 @@
   user-select: none;
 }
 
-/* 块标题就是块拖动把手：光标 + 触摸纵向滚动语义，禁掉长按选中文字。 */
+/* 块标题就是块拖动把手：光标 + 触摸纵向滚动语义，禁掉长按选中文字。
+   行尾的样式切换按钮（.styleSwitch）阻断指针流，不触发把手拖动。 */
 .blockTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.05em;
@@ -81,6 +84,30 @@
   cursor: grab;
   touch-action: pan-y;
   user-select: none;
+}
+
+/* 样式切换按钮：标题行尾的文字小按钮（当前样式名 + 可点），全部令牌。 */
+.styleSwitch {
+  flex: none;
+  border: none;
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  font-weight: 400;
+  letter-spacing: normal;
+  padding: 1px 6px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.styleSwitch:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.styleSwitch:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l4);
+  outline-offset: 1px;
 }
 
 /* 纵向列表行：tile 一行一个、占满块宽。 */

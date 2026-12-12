@@ -8,6 +8,7 @@
  * 一段坏值按段丢弃、整体兜底默认布局——设置通道绝不让坏数据炸掉起始页。
  */
 import { describe, expect, it } from 'vitest'
+import type { FolderStyleId } from '../src/client/native/guide-folder-styles.ts'
 import {
   GUIDE_GROUP_DEFAULTS,
   GUIDE_GROUP_ORDER,
@@ -15,6 +16,8 @@ import {
   GUIDE_GROUPS_DEFAULT,
   GUIDE_GROUPS_SETTING_KEY,
   guideAssignKind,
+  guideAssignStyle,
+  resolveFolderStyle,
   guideBlockOrder,
   guideGroupMembers,
   guideGroupOf,
@@ -34,11 +37,13 @@ function stateOf(parts: {
   assignments?: Record<string, GuideGroupId>
   blockOrder?: readonly GuideGroupId[]
   kindOrders?: Record<string, readonly string[]>
+  blockStyles?: Record<string, FolderStyleId>
 } = {}): GuideGroupsState {
   return {
     assignments: parts.assignments ?? {},
     blockOrder: parts.blockOrder ?? GUIDE_GROUP_ORDER,
     kindOrders: parts.kindOrders ?? {},
+    blockStyles: parts.blockStyles ?? {},
   }
 }
 
@@ -570,5 +575,46 @@ describe('guide 分组（拖回默认组：不再依赖删键 + 残留数据只�
     expect(stock.assignments).toEqual({})
     expect(stock.blockOrder).toEqual(['quickstart', 'workbench', 'atlas', 'overflow'])
     expect(stock.kindOrders).toEqual({ quickstart: [], workbench: [], atlas: [], overflow: [] })
+  })
+})
+
+describe('guideAssignStyle / blockStyles（第四段：文件夹样式持久化）', () => {
+  it('缺省段 = list 现状默认（没动过的组零记录、零变化）', () => {
+    expect(GUIDE_GROUPS_DEFAULT.blockStyles).toEqual({})
+    expect(resolveFolderStyle(GUIDE_GROUPS_DEFAULT, 'quickstart')).toBe('list')
+    expect(resolveFolderStyle(parseGuideGroups({ assignments: { git: 'atlas' } }), 'quickstart')).toBe('list')
+  })
+
+  it('guideAssignStyle 写显式值；切回默认也写显式 list（深合并下覆盖不残留）', () => {
+    const picked = guideAssignStyle(GUIDE_GROUPS_DEFAULT, 'quickstart', 'grid3')
+    expect(picked.blockStyles).toEqual({ quickstart: 'grid3' })
+    const back = guideAssignStyle(picked, 'quickstart', 'list')
+    expect(back.blockStyles).toEqual({ quickstart: 'list' })
+    // 值与存储一致：原样返回（引用相等 = 不写盘）。
+    expect(guideAssignStyle(back, 'quickstart', 'list')).toBe(back)
+    // 非法组/非法样式：原样返回。
+    expect(guideAssignStyle(GUIDE_GROUPS_DEFAULT, 'nope' as never, 'grid3')).toBe(GUIDE_GROUPS_DEFAULT)
+    expect(guideAssignStyle(GUIDE_GROUPS_DEFAULT, 'quickstart', 'grid9' as never)).toBe(GUIDE_GROUPS_DEFAULT)
+  })
+
+  it('落盘负载只含用户显式改过的组（assignments 模式，不补默认条目）', () => {
+    const state = parseGuideGroups({
+      assignments: { git: 'atlas' },
+      blockStyles: { atlas: 'grid3', overflow: 'list' },
+    })
+    const payload = guidePersistPayload(state)
+    expect(payload.blockStyles).toEqual({ atlas: 'grid3', overflow: 'list' })
+    // quickstart 从未被用户改过：不出现任何样式记录。
+    expect(Object.hasOwn(payload.blockStyles, 'quickstart')).toBe(false)
+  })
+
+  it('解析段丢弃非法值/非法组：非法样式回落 list', () => {
+    const state = parseGuideGroups({
+      blockStyles: { quickstart: 'grid3', atlas: 'grid9', nope: 'grid3', overflow: 'row' },
+    })
+    expect(state.blockStyles).toEqual({ quickstart: 'grid3', overflow: 'row' })
+    expect(resolveFolderStyle(state, 'atlas')).toBe('list')
+    // 整段坏值回默认：与默认等值时返回同一引用（无数据）。
+    expect(parseGuideGroups({ blockStyles: { atlas: 'grid9' } })).toBe(GUIDE_GROUPS_DEFAULT)
   })
 })

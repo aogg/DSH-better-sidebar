@@ -930,7 +930,10 @@ describe('guide 分组（组间拖动迁移 + 持久化）', () => {
     const overflow = blockEl('overflow')
     // 空块：块的 data 钩子 / 标题把手 / 组名都在，且带空态类（CSS 给最小命中宽度）。
     expect(overflow.className).toContain('blockEmpty')
-    expect(overflow.querySelector('[data-dsh-guide-block-title="overflow"]')?.textContent).toBe(t('guideGroupOverflow'))
+    // 标题把手文本 = 组名 + 行尾样式切换按钮的当前样式名（两者都在标题行内）。
+    expect(overflow.querySelector('[data-dsh-guide-block-title="overflow"]')?.textContent).toContain(t('guideGroupOverflow'))
+    expect(overflow.querySelector('[data-dsh-guide-block-title="overflow"]')?.textContent).toContain(t('folderStyleList'))
+    expect(overflow.querySelector('[data-dsh-guide-block-title="overflow"] [aria-haspopup="menu"]')).not.toBeNull()
     expect(overflow.textContent).toContain(t('guideGroupOverflow'))
     const emptyHint = overflow.querySelector('[data-dsh-guide-empty="overflow"]')
     expect(emptyHint, '空块必须有空态提示').not.toBeNull()
@@ -1497,4 +1500,103 @@ describe('guide 分组（块顺序 + 组内入口顺序拖动 + 坏数据回退�
     })
   })
 })
+})
+
+describe('guide 大文件夹（网格样式：切换 + 渲染 + 持久化）', () => {
+  /** 打开某块的样式切换菜单并选一项。 */
+  async function switchStyle(groupId: string, styleLabel: string): Promise<void> {
+    const switchBtn = document.querySelector(`[data-dsh-guide-block="${groupId}"] [aria-haspopup="menu"][aria-label="${t('folderStyleSwitch')}"]`)
+    if (switchBtn === null) throw new Error(`missing style switch on ${groupId}`)
+    click(switchBtn)
+    const menu = document.body.querySelector('[role="menu"]')
+    if (menu === null) throw new Error('style menu did not open')
+    const row = [...menu.querySelectorAll('button')].find(node => node.textContent === styleLabel)
+    if (row === undefined) throw new Error(`missing style row: ${styleLabel}`)
+    click(row)
+    await flush()
+  }
+
+  it('默认 list（零差异）：块内仍是现状列表行，未动过的组不落盘任何样式记录', async () => {
+    mountGuide()
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+    disposers.push(dispose)
+    await flush()
+    // 现状列表行（blockGrid + tile 按钮家族），而非网格。
+    expect(document.querySelector('div[data-dsh-guide-blocks] section[data-dsh-guide-block="quickstart"] [class*="blockGrid"]')).not.toBeNull()
+    expect(document.querySelector('div[data-dsh-guide-blocks] section[data-dsh-guide-block="quickstart"] [data-dsh-guide-tile="search"]')).not.toBeNull()
+    // 未动过的组：没有任何样式落盘。
+    expect(wire.updates).toHaveLength(0)
+  })
+
+  it('样式切换菜单：当前样式打勾，选择后九宫格生效并落盘该组样式', async () => {
+    mountGuide()
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+    disposers.push(dispose)
+    await flush()
+    await switchStyle('quickstart', t('folderStyleGrid3'))
+    // 九宫格渲染：quickstart 块内 search/files 变成图标格（data-dsh-guide-tile 锚不变）。
+    const quickstartGrid = document.querySelector('div[data-dsh-guide-blocks] section[data-dsh-guide-block="quickstart"] [class*="folderGrid"]')
+    expect(quickstartGrid, '九宫格网格必须渲染').not.toBeNull()
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
+    // 搜索格是仅图标格：全名走 title 悬停（已决）。
+    expect(document.querySelector('[data-dsh-guide-tile="search"]')?.getAttribute('title')).toBe('Search')
+    // 落盘：只有动过的组有样式记录（assignments 模式）。
+    const lastPatch = wire.updates.at(-1)?.['pluginSettings'] as { guideGroups?: { blockStyles?: Record<string, string> } } | undefined
+    expect(lastPatch?.guideGroups?.blockStyles).toEqual({ quickstart: 'grid3' })
+    // 再开一次菜单：菜单列出样式名（当前样式行为由 selectedId 决定，DOM 断言
+    // 以菜单在册与两行样式名为准）。
+    click(document.querySelector(`[data-dsh-guide-block="quickstart"] [aria-haspopup="menu"][aria-label="${t('folderStyleSwitch')}"]`)!)
+    const menu = document.body.querySelector('[role="menu"]')
+    expect(menu, '样式菜单必须再次打开').not.toBeNull()
+    expect(menu?.textContent).toContain(t('folderStyleList'))
+    expect(menu?.textContent).toContain(t('folderStyleGrid3'))
+    click(document.body)
+    await flush()
+  })
+
+  it('九宫格格点击直达（穿透点击）：search 格点击走 openStartLink 的 service.openTab', async () => {
+    mountGuide()
+    const { service, openTab } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1' }), service) })
+    disposers.push(dispose)
+    await flush()
+    await switchStyle('quickstart', t('folderStyleGrid3'))
+    clickTile('search')
+    expect(openTab).toHaveBeenCalledWith({ type: 'search' })
+  })
+
+  it('更多工具菜单 tile 在九宫格里仍是一条入口：点击弹二级菜单（行为不变）', async () => {
+    mountGuide({ moreCard: true })
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx({ mounted: 's1', moreTools: 'registered' }), service) })
+    disposers.push(dispose)
+    await flush()
+    await switchStyle('overflow', t('folderStyleGrid3'))
+    // 更多工具菜单 tile 在九宫格里也仅是一个图标格（icon = 四格 artwork）。
+    expect(tileKindsOf('overflow')).toEqual(['more-tools'])
+    clickTile('more-tools')
+    const menu = document.body.querySelector('[role="menu"]')
+    expect(menu, '二级菜单必须打开').not.toBeNull()
+    expect(menu?.textContent).toContain('浏览更多插件')
+    click(document.body)
+    await flush()
+  })
+
+  it('样式切换刷新后保持（持久化读回渲染网格）', async () => {
+    mountGuide()
+    const { service } = fakeService({ tabs: KNOWN_TABS })
+    wire.view = { value: { pluginSettings: { guideGroups: { blockStyles: { quickstart: 'grid3' } } } }, revision: 7 }
+    let dispose: () => void = () => {}
+    act(() => { dispose = registerGuideBlocks(makeCtx(), service) })
+    disposers.push(dispose)
+    await flush()
+    expect(document.querySelector('div[data-dsh-guide-blocks] section[data-dsh-guide-block="quickstart"] [class*="folderGrid"]')).not.toBeNull()
+    expect(tileKindsOf('quickstart')).toEqual(['terminal', 'files', 'search'])
+  })
 })

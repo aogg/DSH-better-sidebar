@@ -114,7 +114,11 @@ import { openStartLink, terminalShortcutKeys } from '../sidebar/start-links.tsx'
 import { collectHostGuideTiles, subscribeHostGuide } from './guide-host-entries.ts'
 import { collectGuideMoreMenu, guideMoreToolsActive, subscribeGuideMoreTools } from './guide-more-tools.ts'
 import { pointerMenuAnchor } from '../menu-anchor.ts'
+import { FOLDER_STYLE_LABEL_KEY, FOLDER_STYLE_MENU_IDS, isFolderStyleId, resolveRenderedFolderStyle } from './guide-folder-styles.ts'
+import { guideAssignStyle, resolveFolderStyle } from './guide-groups.ts'
+import { FolderGrid } from './guide-grid.tsx'
 import css from './guide-blocks.module.css'
+import gridCss from './guide-grid.module.css'
 
 /** The descriptor whose page identity is the `files`-kind takeover. */
 const EDITOR_KIND = 'editor'
@@ -454,6 +458,8 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
   const [dropMarker, setDropMarker] = useState<DropMarker | undefined>()
   /** 已打开的二级菜单（「更多工具」入口）：锚点 = 点击点，行 = 打开时现取。 */
   const [tileMenu, setTileMenu] = useState<{ x: number; y: number; items: GuideTileMenuItem[] } | undefined>()
+  /** 已打开的样式切换菜单（锚点 = 布局按钮点击点）。 */
+  const [styleMenu, setStyleMenu] = useState<{ groupId: GuideGroupId; x: number; y: number } | undefined>()
   const sessionRef = useRef<DragSession | undefined>(undefined)
   /** Mirror of the latest groups state — a drag session outlives renders, so
    *  its landing must compute from the CURRENT state, not the closure. */
@@ -703,6 +709,10 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
     <div className={css.container} data-dsh-guide-blocks="">
       {blocks.map(block => {
         const empty = block.tiles.length === 0
+        // 有效渲染样式（方案 §0/§6，用户已拍板）：存储值合法但本构建未实现
+        // （白名单全集 ≠ 已实现清单）时回落 `list`——按钮文案/渲染分支/菜单
+        // selectedId 三处同源；持久化原值不动。
+        const folderStyle = resolveRenderedFolderStyle(resolveFolderStyle(groups, block.id))
         return (
           <section
             key={block.id}
@@ -710,12 +720,38 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
             className={blockClassName(block, empty)}
             aria-label={block.title}
           >
-            {/* 块标题本身就是拖动把手（块排序），与块内入口的拖动起点互不重叠。 */}
+            {/* 块标题本身就是拖动把手（块排序），行尾是样式切换按钮（阻断拖动
+                把手的指针流，点击弹单选菜单）；标题短按（非拖）是展开入口（P1）。 */}
             <div
               className={css.blockTitle}
               data-dsh-guide-block-title={block.id}
               onPointerDown={(event) => { beginSession({ type: 'block', group: block.id }, event) }}
-            >{block.title}</div>
+            >{block.title}
+              <button
+                type="button"
+                className={css.styleSwitch}
+                aria-label={t('folderStyleSwitch')}
+                aria-haspopup="menu"
+                aria-expanded={styleMenu?.groupId === block.id}
+                onPointerDown={(event) => { event.stopPropagation() }}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  setStyleMenu({ groupId: block.id, x: event.clientX, y: event.clientY })
+                }}
+              >{t(FOLDER_STYLE_LABEL_KEY[folderStyle])}</button>
+            </div>
+            {folderStyle !== 'list' ? (
+              <FolderGrid
+                groupId={block.id}
+                style={folderStyle}
+                tiles={block.tiles}
+                beginSession={beginSession}
+                onTileClick={onTileClick}
+                draggingKind={dragging?.type === 'tile' ? dragging.kind : undefined}
+                dropAnchorKind={dragging?.type === 'tile' && dropMarker !== undefined && dropMarker.group === block.id ? dropMarker.anchorKind : undefined}
+                dropAfter={dropMarker !== undefined && dropMarker.group === block.id ? dropMarker.after : undefined}
+              />
+            ) : (
             <div className={css.blockGrid}>
               {empty ? (
                 // 空态本身也是块的一部分（指针命中的是块，落点仍按块→组解析）。
@@ -738,9 +774,31 @@ function GuideBlocks(props: { ctx: Context; service: BetterSidebarService }) {
                 </button>
               ))}
             </div>
+            )}
           </section>
         )
       })}
+      {/* 样式切换菜单：portal 到 body，单选（selectedId=当前有效渲染样式——
+          存储了未实现样式时高亮回落的 list），选择即 commit（guideAssignStyle
+          显式写 + 持久化）并关闭；菜单 id 白名单复用 isFolderStyleId。 */}
+      {styleMenu !== undefined && (
+        <Menu
+          open
+          portal
+          autoFocus
+          selectedId={resolveRenderedFolderStyle(resolveFolderStyle(groups, styleMenu.groupId))}
+          onClose={() => { setStyleMenu(undefined) }}
+          onSelect={(id) => {
+            if (isFolderStyleId(id)) {
+              commit(guideAssignStyle(groupsRef.current, styleMenu.groupId, id))
+            }
+            setStyleMenu(undefined)
+          }}
+          items={FOLDER_STYLE_MENU_IDS.map(id => ({ id, label: t(FOLDER_STYLE_LABEL_KEY[id]) }))}
+          {...pointerMenuAnchor({ x: styleMenu.x, y: styleMenu.y })}
+          anchor={<span />}
+        />
+      )}
       {/* 「更多工具」的二级菜单：portal 到 body，锚点=点击点（pointerMenuAnchor
           的双代锚点——0.2.0 读 getAnchorRect、0.2.2 读 anchorPoint）；选行执行
           并关闭，点外部/Esc 由 Menu 的 onClose 关闭。 */}

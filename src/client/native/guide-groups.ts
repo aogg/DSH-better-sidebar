@@ -15,15 +15,19 @@
  *   assignments: { kind: groupId },        // 老版只有这一段：组间迁移
  *   blockOrder: ['atlas', 'quickstart', …], // 新版：四个分组块的渲染顺序
  *   kindOrders: { groupId: ['terminal', …] }, // 新版：组内入口顺序
+ *   blockStyles: { quickstart: 'grid3', … }, // 大文件夹：用户显式选过的样式
  * }
  * ```
  *
- * 三段各自的含义：
+ * 四段各自的含义：
  *
  * - `assignments`：groups 的显式归属（`{ kind: groupId }`）；
  * - `blockOrder`：四个分组块的渲染顺序（恒为四组排列，缺的组按默认顺序补齐）；
  * - `kindOrders`：组内入口顺序（只对「当前属于该组的 kind」生效，未登记的
- *   kind 按默认顺序补在后面——注册表增删不会让顺序失配）。
+ *   kind 按默认顺序补在后面——注册表增删不会让顺序失配）；
+ * - `blockStyles`：文件夹网格样式（assignments 模式：只存用户显式选过的组，
+ *   缺条目 = `list` 现状默认——没动过的组不写任何记录，升级后零变化）。
+ *   样式目录与预览规划见 ./guide-folder-styles.ts。
  *
  * **写入语义：`settings.update` 是深合并，不是覆盖，缺一个键 ≠ 删掉这个键**
  * （服务端已有的键会原样留下）。所以这里的任何落盘都**不依赖删键**
@@ -36,7 +40,10 @@
  * - `kindOrders` 每次把**四个组**都写出来（没登记过的组写空数组），并先把每个
  *   组的顺序段按「这个 kind 现在是否真的属于这一组」过滤：老版落盘会省掉空数组，
  *   深合并于是把旧数组留在服务端，过滤后它不会被当成「这个 kind 属于这里」的
- *   证据，也不会再被写回去。
+ *   证据，也不会再被写回去；
+ * - `blockStyles` 走 **assignments 模式**：只写用户显式改过的组（缺条目 =
+ *   `list` 现状默认，渲染侧回落），**绝不补默认条目**——没动过的组不写任何
+ *   记录，升级后开始页零变化。
  *
  * 读侧的兜底见 {@link guideGroupMembers}：不论存储里怎么冲突，**同一个 kind
  * 只渲染一次**；归属冲突时 `kindOrders` 优先于 `assignments`——顺序段是最后
@@ -47,6 +54,8 @@
  * 任何一段坏值按段丢弃、整体兜底默认布局，设置通道是开放 map，绝不让坏
  * 数据炸掉起始页：读回的数据只可能比存储少，不会比存储更危险。
  */
+
+import { FOLDER_STYLE_DEFAULT, isFolderStyleId, type FolderStyleId } from './guide-folder-styles.ts'
 
 /** 固定的组 id（即 `data-dsh-guide-block` 的取值）。 */
 export type GuideGroupId = 'quickstart' | 'workbench' | 'atlas' | 'overflow'
@@ -82,30 +91,36 @@ export const GUIDE_GROUP_DEFAULTS: Readonly<Record<string, GuideGroupId>> = {
 export const GUIDE_GROUPS_SETTING_KEY = 'guideGroups'
 
 /**
- * 解析后的持久化状态：三个互相独立的容错段（见文件头）。
- * `blockOrder` 恒为四个组的排列，`kindOrders` 只含登记过的组。
+ * 解析后的持久化状态：四个互相独立的容错段（见文件头）。
+ * `blockOrder` 恒为四个组的排列，`kindOrders` 只含登记过的组；
+ * `blockStyles` 只含用户显式改过样式的组（缺条目 = `list` 现状）。
  */
 export interface GuideGroupsState {
   assignments: Readonly<Record<string, GuideGroupId>>
   blockOrder: readonly GuideGroupId[]
   kindOrders: Readonly<Record<string, readonly string[]>>
+  /** 用户显式选过的文件夹样式（键=组 id；缺条目 = `list` 现状默认）。 */
+  blockStyles: Readonly<Record<string, FolderStyleId>>
 }
 
-/** 默认布局：空迁移表 + 默认块顺序 + 空入口顺序表。 */
+/** 默认布局：空迁移表 + 默认块顺序 + 空入口顺序表 + 空样式表。 */
 export const GUIDE_GROUPS_DEFAULT: GuideGroupsState = {
   assignments: {},
   blockOrder: GUIDE_GROUP_ORDER,
   kindOrders: {},
+  blockStyles: {},
 }
 
 /**
  * 一份落盘负载（`pluginSettings.guideGroups` 的完整值，见
- * {@link guidePersistPayload}）：三段都写全，任何一段都不靠「缺键」表达默认。
+ * {@link guidePersistPayload}）：前三段都写全、第四段只写显式条目，任何一段都不靠「缺键」表达默认。
  */
 export interface GuidePersistPayload {
   assignments: Record<string, GuideGroupId>
   blockOrder: GuideGroupId[]
   kindOrders: Record<string, string[]>
+  /** 用户显式改过的文件夹样式（assignments 模式：缺条目 = `list` 现状）。 */
+  blockStyles: Record<string, FolderStyleId>
 }
 
 /** 普通对象判定（null / 数组 / 原始值都不是「段」）。 */
@@ -159,20 +174,55 @@ function parseKindOrders(value: unknown): Record<string, readonly string[]> {
   return orders
 }
 
+/** 一段 blockStyles 的容错解析（键=组 id、值=样式白名单；坏条目逐条丢弃）。 */
+function parseBlockStyles(value: unknown): Record<string, FolderStyleId> {
+  const styles: Record<string, FolderStyleId> = {}
+  if (!isRecord(value)) return styles
+  for (const [groupId, style] of Object.entries(value)) {
+    // 组 id 必须是合法组（渲染层只对四个组取样式），样式必须是白名单 id。
+    if (!GUIDE_GROUP_IDS.has(groupId) || !isFolderStyleId(style)) continue
+    styles[groupId] = style
+  }
+  return styles
+}
+
 /**
- * 容错解析持久化的分组数据（三段各自容错，整段坏值回默认）。
+ * 一个组当前生效的样式（`blockStyles` 缺条目/缺段/值非法一律回落现状默认
+ * `list`——用户硬要求：没动过的组不写任何样式记录，升级后零变化）。
+ */
+export function resolveFolderStyle(state: GuideGroupsState, groupId: GuideGroupId): FolderStyleId {
+  return isFolderStyleId(state.blockStyles[groupId]) ? state.blockStyles[groupId]! : FOLDER_STYLE_DEFAULT
+}
+
+/**
+ * 用户给一个组选样式（样式切换菜单的纯变换）：**总是写显式值**——选回默认
+ * `list` 也写显式 `list`（同 `guideAssignKind` 的既有约定：深合并下缺键删不
+ * 掉旧值，显式标量覆盖才不留残留）。组/样式非法时原样返回；值与存储一致时
+ * 原样返回（引用相等 = 不写盘）。
+ */
+export function guideAssignStyle(state: GuideGroupsState, groupId: GuideGroupId, style: FolderStyleId): GuideGroupsState {
+  if (!GUIDE_GROUP_IDS.has(groupId) || !isFolderStyleId(style)) return state
+  const stored = isFolderStyleId(state.blockStyles[groupId]) ? state.blockStyles[groupId] : undefined
+  if (stored === style) return state
+  return { ...state, blockStyles: { ...state.blockStyles, [groupId]: style } }
+}
+
+/**
+ * 容错解析持久化的分组数据（四段各自容错，整段坏值回默认）。
  * 完全等值默认布局时返回 {@link GUIDE_GROUPS_DEFAULT} 同一引用（调用方可用
- * 引用相等判定「没有数据」）。老数据只有 `{ assignments }` 时其余两段取默认。
+ * 引用相等判定「没有数据」）。老数据只有 `{ assignments }` 时其余三段取默认。
  */
 export function parseGuideGroups(value: unknown): GuideGroupsState {
   if (!isRecord(value)) return GUIDE_GROUPS_DEFAULT
   const assignments = parseAssignments(value['assignments'])
   const blockOrder = normalizeBlockOrder(value['blockOrder'])
   const kindOrders = parseKindOrders(value['kindOrders'])
+  const blockStyles = parseBlockStyles(value['blockStyles'])
   const isDefault = Object.keys(assignments).length === 0
     && blockOrder === GUIDE_GROUP_ORDER
     && Object.keys(kindOrders).length === 0
-  return isDefault ? GUIDE_GROUPS_DEFAULT : { assignments, blockOrder, kindOrders }
+    && Object.keys(blockStyles).length === 0
+  return isDefault ? GUIDE_GROUPS_DEFAULT : { assignments, blockOrder, kindOrders, blockStyles }
 }
 
 /**
@@ -308,7 +358,14 @@ export function guidePersistPayload(state: GuideGroupsState): GuidePersistPayloa
   for (const group of GUIDE_GROUP_ORDER) {
     kindOrders[group] = (state.kindOrders[group] ?? []).filter(kind => guideGroupOf(state, kind) === group)
   }
-  return { assignments, blockOrder: [...guideBlockOrder(state)], kindOrders }
+  // 样式段走 assignments 模式（用户硬要求：没动过的组不写任何样式记录，
+  // 升级后开始页零变化）：只写用户显式改过的组，**不补默认条目**。存储条目
+  // 在解析段已按白名单过滤，这里只透传显式值。
+  const blockStyles: Record<string, FolderStyleId> = {}
+  for (const group of Object.keys(state.blockStyles).sort()) {
+    blockStyles[group] = resolveFolderStyle(state, group as GuideGroupId)
+  }
+  return { assignments, blockOrder: [...guideBlockOrder(state)], kindOrders, blockStyles }
 }
 
 /** 两个 kind 数组内容是否相同（判「这次拖动是不是白动」）。 */
@@ -388,9 +445,10 @@ export function guideMoveBlock(state: GuideGroupsState, from: GuideGroupId, toIn
   return { ...state, blockOrder: order }
 }
 
-/** 分组数据是否还是默认布局（三段的默认值是空迁移表 + 默认顺序 + 空订单表）。 */
+/** 分组数据是否还是默认布局（各段的默认值是空迁移表 + 默认顺序 + 空订单表 + 空样式表）。 */
 export function guideGroupsIsEmpty(state: GuideGroupsState): boolean {
   return Object.keys(state.assignments).length === 0
     && Object.keys(state.kindOrders).length === 0
+    && Object.keys(state.blockStyles).length === 0
     && guideBlockOrder(state) === GUIDE_GROUP_ORDER
 }

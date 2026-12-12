@@ -165,7 +165,7 @@ describe('difference-set kinds land in the overflow group (天然落组)', () =>
   it('a host kind outside GUIDE_GROUP_DEFAULTS falls to overflow, not the defaults table', () => {
     // 差集 kind 不写默认表：guideGroupOf 对表外 kind 天然落「更多」。
     const members = guideGroupMembers(
-      { assignments: {}, blockOrder: ['quickstart', 'workbench', 'atlas', 'overflow'], kindOrders: {} },
+      { assignments: {}, blockOrder: ['quickstart', 'workbench', 'atlas', 'overflow'], kindOrders: {}, blockStyles: {} },
       ['terminal', 'search', 'browser', 'schedule'],
     )
     expect(members.overflow).toEqual(['browser', 'schedule'])

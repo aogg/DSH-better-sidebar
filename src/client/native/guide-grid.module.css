@@ -1,0 +1,81 @@
+/*
+ * 文件夹网格样式的格子渲染（guide-grid.tsx 的伴随样式）。
+ *
+ * 皮肤契约（指南 §12）：颜色一律走 `--dsw-alias-*` 令牌，本模块零字面量
+ * （tests/theme.spec.ts 抓 `color:` 字面量）。网格格 = 手机桌面式图标格：
+ * 仅图标（全名走 `title` 悬停——已决），52px 热区满足移动端 ≥44 的可达性。
+ * `list` 样式的行样式仍复用 guide-blocks.module.css 的 `.blockGrid`/`.tile`
+ * 家族（升级零变化的那份 DOM），不在这里重复。
+ */
+
+/* 预览网格：列数由样式变体给（九宫格 3 列）。 */
+.folderGrid {
+  display: grid;
+  gap: 4px;
+}
+
+.folderGridGrid3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+/* 图标格：真按钮（穿透点击的载体——点击直达成员页面），列内居中。 */
+.folderCell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 52px;
+  padding: 6px 2px 4px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-3);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+  touch-action: pan-y;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.folderCell:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  border-color: var(--dsw-alias-label-dimmed);
+  color: var(--dsw-alias-label-primary);
+}
+
+.folderCell:focus-visible {
+  outline: 2px solid var(--dsw-alias-border-l4);
+  outline-offset: 1px;
+}
+
+/* 拖动拾起态：与列表行同一视觉语言（半透明浮起）。 */
+.folderCellDragging {
+  opacity: 0.45;
+}
+
+/* 落点插入指示线：格在 gap 里画 2px（与列表行同款令牌）。 */
+.folderCellDropBefore::before,
+.folderCellDropAfter::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--dsw-alias-label-primary);
+  pointer-events: none;
+}
+
+.folderCellDropBefore::before {
+  top: -3px;
+}
+
+.folderCellDropAfter::after {
+  bottom: -3px;
+}
+
+.folderCellIcon {
+  display: inline-flex;
+  flex: none;
+}
