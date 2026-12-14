@@ -30,15 +30,19 @@ if (storage !== undefined) {
  * `scrollTo`——jsdom 两者都不提供。旧基线（0.2.0-rc.2 构建产物）没有这两
  * 条路径，所以此前不需要。只在缺失时补最小桩（记录性 no-op），存在则不碰。
  */
-const g = globalThis as Record<string, unknown>
-if (typeof g.ResizeObserver === 'undefined') {
+// 显式模块化：本文件无其它 import/export，不带 `export {}` 会被 tsc 视为
+// 全局脚本，顶层声明与其他非模块测试文件（如它们的 `const g`）撞名。
+export {}
+
+const setupGlobals = globalThis as Record<string, unknown>
+if (typeof setupGlobals.ResizeObserver === 'undefined') {
   class ResizeObserverStub {
     observe(): void {}
     unobserve(): void {}
     disconnect(): void {}
   }
-  g.ResizeObserver = ResizeObserverStub
+  setupGlobals.ResizeObserver = ResizeObserverStub
 }
-if (typeof g.Element !== 'undefined' && typeof (g.Element as { prototype: Record<string, unknown> }).prototype.scrollTo === 'undefined') {
-  ;(g.Element as { prototype: Record<string, unknown> }).prototype.scrollTo = (): void => {}
+if (typeof setupGlobals.Element !== 'undefined' && typeof (setupGlobals.Element as { prototype: Record<string, unknown> }).prototype.scrollTo === 'undefined') {
+  ;(setupGlobals.Element as { prototype: Record<string, unknown> }).prototype.scrollTo = (): void => {}
 }
