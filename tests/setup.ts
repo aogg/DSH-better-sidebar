@@ -43,6 +43,18 @@ if (typeof setupGlobals.ResizeObserver === 'undefined') {
   }
   setupGlobals.ResizeObserver = ResizeObserverStub
 }
+if (typeof setupGlobals.MutationObserver === 'undefined') {
+  // chunk-artifact 的 node 环境：0.3 primitives 源码在 chunk 工厂实例化
+  // 路径上引用 MutationObserver（jsdom 环境自带、node 没有），materialize
+  // 不需要真实 DOM 事件，最小桩即可。
+  class MutationObserverStub {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+    takeRecords(): unknown[] { return [] }
+  }
+  setupGlobals.MutationObserver = MutationObserverStub
+}
 if (typeof setupGlobals.Element !== 'undefined' && typeof (setupGlobals.Element as { prototype: Record<string, unknown> }).prototype.scrollTo === 'undefined') {
   ;(setupGlobals.Element as { prototype: Record<string, unknown> }).prototype.scrollTo = (): void => {}
 }
