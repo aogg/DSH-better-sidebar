@@ -164,24 +164,26 @@ describe('DSH community-market manifest compatibility', () => {
 
   it('engines.dsh spans both supported host lines and keeps the 0.1.7 line out (an engines.dsh decides the preflight alone)', () => {
     // When engines.dsh exists the dsh-app-boot preflight decides on IT alone
-    // (peers are ignored), with `includePrerelease: true`. The range is the
-    // upstream-0.35.1 shape moved down one line: floor stays 0.2.0-rc.2, the
-    // ceiling opens the 0.3 line and stops before 0.4.0.
+    // (peers are ignored), with `includePrerelease: true`. The floor stays
+    // 0.2.0-rc.2; the ceiling opens the 0.3 line and stops BEFORE the 0.4
+    // line — with the `-0` prerelease bound, because includePrerelease
+    // lifts semver's same-tuple rule and a bare `<0.4.0` would admit the
+    // UNVERIFIED 0.4.0-alpha.x line (0.4.0-alpha.1 < 0.4.0 and the option
+    // waives the prerelease restriction). Upstream 0.35.1's bare upper is
+    // acceptable only because its floor is 0.3 — this package spans from
+    // 0.2.0-rc.2, so the unverified exposure would be wider; the `-0` bound
+    // keeps the accepted set to the two supported lines exactly.
     const engines = pkg.engines?.dsh
-    expect(engines, 'engines.dsh').toBe('>=0.2.0-rc.2 <0.4.0')
+    expect(engines, 'engines.dsh').toBe('>=0.2.0-rc.2 <0.4.0-0')
     expect(satisfiesDsh('0.2.0-rc.2', engines!)).toBe(true)
     expect(satisfiesDsh('0.2.2-rc.5', engines!)).toBe(true)
     expect(satisfiesDsh('0.2.3-alpha.4', engines!)).toBe(true)
     expect(satisfiesDsh('0.3.0-rc.1', engines!)).toBe(true)
     expect(satisfiesDsh('0.1.7-rc.2', engines!)).toBe(false)
-    // Documented boundary, pinned as the host truly evaluates it: the bare
-    // `<0.4.0` upper bound admits 0.4.0's early ALPHAS under
-    // includePrerelease (only carets get the `-0` upper). The published
-    // support contract is the peer alternation above; upstream 0.35.1 ships
-    // the identical engines shape (`>=0.3.0-rc.1 <0.4.0`), so this is the
-    // accepted, upstream-mirrored boundary — not a regression this package
-    // introduced.
-    expect(satisfiesDsh('0.4.0-alpha.1', engines!)).toBe(true)
+    // 0.4.0's early alphas are BEYOND the `-0` upper bound: compare against
+    // the 0.4.0-0 sort key puts every 0.4.0-alpha.x strictly above it, so
+    // the unverified next line stays out even with includePrerelease on.
+    expect(satisfiesDsh('0.4.0-alpha.1', engines!)).toBe(false)
   })
 })
 

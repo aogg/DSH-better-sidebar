@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > **v0.19.0 起接入 DSH 原生侧边栏**：右列就是 DSH 自己的右侧栏，插件把每个 tab 类型注册为原生 tab（不再自绘右侧面板），只保留自绘的底部工作台与开放给所有插件的 `ctx.betterSidebar` 服务。
 >
-> **v0.25.0 起要求 DSH `0.2.0-rc.2+`**（peer 下限 `^0.2.0-rc.2`，v0.26.0 不变）。0.2.0 对本插件所用的全部宿主 API 是**纯增量**（零导出删除、会话格式仍 v4、CLI 与客户端运行时未变），所以这条支持线上没有运行时兼容分支，只把基线整体前移。**DSH 0.3.0-rc.1 起（本版）双线兼容 0.2.2-rc.5 与 0.3.0-rc.1**：engines 放开到 `>=0.2.0-rc.2 <0.4.0`、peer 三段式加 `|| ^0.3.0-rc.1`，0.3 的两处破坏面（`dsh-llm/brand` 导出删除、open-in-app 能力迁 `remote.desktopFiles`）都在代码内按宿主代际自适应。**DSH 0.1.7 线的用户请固定 `dsh-better-sidebar@0.22.1`——caret 范围跨 minor 不成立，`^0.1.7-rc.1` 在 0.2.0 宿主上会被启动预检静默禁用**；按 DSH 版本选插件版本的对照表见[安装](#-安装)。
+> **v0.25.0 起要求 DSH `0.2.0-rc.2+`**（peer 下限 `^0.2.0-rc.2`，v0.26.0 不变）。0.2.0 对本插件所用的全部宿主 API 是**纯增量**（零导出删除、会话格式仍 v4、CLI 与客户端运行时未变），所以这条支持线上没有运行时兼容分支，只把基线整体前移。**DSH 0.3.0-rc.1 起（本版）双线兼容 0.2.2-rc.5 与 0.3.0-rc.1**：engines 放开到 `>=0.2.0-rc.2 <0.4.0-0`、peer 三段式加 `|| ^0.3.0-rc.1`，0.3 的两处破坏面（`dsh-llm/brand` 导出删除、open-in-app 能力迁 `remote.desktopFiles`）都在代码内按宿主代际自适应。**DSH 0.1.7 线的用户请固定 `dsh-better-sidebar@0.22.1`——caret 范围跨 minor 不成立，`^0.1.7-rc.1` 在 0.2.0 宿主上会被启动预检静默禁用**；按 DSH 版本选插件版本的对照表见[安装](#-安装)。
 
 <!-- Hero -->
 <div align="center">
@@ -64,7 +64,7 @@
 **支持的 DSH 版本**：
 <a href="https://www.npmjs.com/package/@deepseek-ai/dsh?activeTab=versions"><img alt="支持的 DSH 版本：0.2.0-rc.2+（含 0.2.2-rc.5 与 0.3.0-rc.1）" src="https://img.shields.io/badge/DSH-0.2.0--rc.2%2B%20%7C%200.3.0--rc.1-4d6bfe" /></a>
 
-> 📌 **通道与支持线**：本版起**同时支持 DSH 0.2.2-rc.5 与 0.3.0-rc.1**（engines `>=0.2.0-rc.2 <0.4.0`，peer `^0.2.0-rc.2 || ^0.2.2-rc.5 || ^0.3.0-rc.1`；npm 的 `latest` / `next` 请以 [npm versions](https://www.npmjs.com/package/@deepseek-ai/dsh?activeTab=versions) 为准）。**装 DSH 请写精确版本号**：`npm i -g @deepseek-ai/dsh@0.3.0-rc.1`（`alpha` 通道的预发布不在本版支持线内）。**0.1.7 线的用户请固定 `dsh-better-sidebar@0.22.1`**：0.2.0 是宿主 minor 变更，`^0.1.7-rc.1` 这类 caret 范围在 0.2.0 上会被宿主的启动兼容性预检判定失败、整行静默禁用。
+> 📌 **通道与支持线**：本版起**同时支持 DSH 0.2.2-rc.5 与 0.3.0-rc.1**（engines `>=0.2.0-rc.2 <0.4.0-0`，peer `^0.2.0-rc.2 || ^0.2.2-rc.5 || ^0.3.0-rc.1`；npm 的 `latest` / `next` 请以 [npm versions](https://www.npmjs.com/package/@deepseek-ai/dsh?activeTab=versions) 为准）。**装 DSH 请写精确版本号**：`npm i -g @deepseek-ai/dsh@0.3.0-rc.1`（`alpha` 通道的预发布不在本版支持线内）。**0.1.7 线的用户请固定 `dsh-better-sidebar@0.22.1`**：0.2.0 是宿主 minor 变更，`^0.1.7-rc.1` 这类 caret 范围在 0.2.0 上会被宿主的启动兼容性预检判定失败、整行静默禁用。
 
 > 🧭 **按你的 DSH 版本选插件版本**：
 >

@@ -39,7 +39,7 @@
   },
   "engines": {
     "node": ">=20",
-    "dsh": ">=0.2.0-rc.2 <0.4.0"
+    "dsh": ">=0.2.0-rc.2 <0.4.0-0"
   },
   "packageManager": "pnpm@11.8.0",
   "dsh": {

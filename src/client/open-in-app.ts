@@ -135,10 +135,20 @@ function appLabel(id: string): string {
  * The degradation to "no control" (both generations absent) is the EXPECTED
  * plain-web shape, not an error — hence the silent, commented guards instead
  * of log spam on every render of a desktop-less deployment.
+ *
+ * Timing note for the one-shot resolve: createOpenInApp runs remoteOf() once
+ * and caches the handle for the adapter's lifetime (the memoized `remote`
+ * below). That is safe on both lines: on 0.2.2-rc.5 the bundle's `sessions`
+ * inject guarantees the Host Remote assembly transitively — the session
+ * namespace cannot be missing while sessions are; on 0.3's standard assembly
+ * order the workspace-files plugin (which provides `remote.desktopFiles`)
+ * mounts before the sidebar client does, so first render already sees it.
  */
 function remoteOf(ctx: CtxLike): RemoteHandle | undefined {
   // DSH 0.3.0-rc.1 first: the desktopFiles namespace carries the moved
-  // operations under their new names.
+  // operations under their new names. A full-name ctx.get() is a direct
+  // store-key lookup — when the namespace is not provided it returns
+  // undefined (no throw); the structural probe below then falls through.
   try {
     const files = ctx.get('remote.desktopFiles') as DesktopFilesRemote | undefined | null
     if (
@@ -154,12 +164,14 @@ function remoteOf(ctx: CtxLike): RemoteHandle | undefined {
       }
     }
   } catch {
-    // The 0.3 namespace is absent here (0.2.x host, or an assembly without
-    // the Host Remote) — cordis throws on the unresolved read; fall through
-    // to the 0.2.x probe instead of failing the gesture.
+    // Reached only when the read itself fails — the property-PATH spelling
+    // (ctx.remote.desktopFiles) or a host assembly fault throws here, a
+    // full-name store lookup does not. Either way: fall through to the
+    // 0.2.x probe instead of failing the gesture.
   }
   // DSH 0.2.x fallback: same three operations under the session namespace's
-  // older method names, adapted onto the 0.3-shaped dispatch.
+  // older method names, adapted onto the 0.3-shaped dispatch. Same read
+  // semantics as above — undefined (no throw) when the namespace is absent.
   try {
     const session = ctx.get('remote.session') as SessionRemote | undefined | null
     if (
@@ -175,9 +187,11 @@ function remoteOf(ctx: CtxLike): RemoteHandle | undefined {
       }
     }
   } catch {
-    // Neither generation is reachable (plain web, or a composition without
-    // the Host Remote assembly): the caller hides the section. Expected
-    // degradation — see the doc comment above; no log on the hot path.
+    // Same throw classes as the 0.3 guard above (property-path reads or an
+    // assembly fault — never the plain full-name lookup). Neither generation
+    // is reachable (plain web, or a composition without the Host Remote
+    // assembly): the caller hides the section. Expected degradation — see
+    // the doc comment above; no log on the hot path.
   }
   return undefined
 }

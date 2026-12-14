@@ -33,6 +33,9 @@ export default defineConfig({
     alias: {
       '@deepseek-ai/dsh-client-ui-primitives/client': clientSourceEntry('@deepseek-ai/dsh-client-ui-primitives'),
       '@deepseek-ai/dsh-client-ui-slots/client': clientSourceEntry('@deepseek-ai/dsh-client-ui-slots'),
+      // 当前是 import type（编译期擦除，vitest 不加载），alias 防将来改成
+      // 值导入时撞上 0.3 包 `lib/client.js` 的 __ModuleLoader__ chunk。
+      '@deepseek-ai/dsh-client-ui-settings/client': clientSourceEntry('@deepseek-ai/dsh-client-ui-settings'),
     },
   },
   test: {
