@@ -581,6 +581,9 @@ export function SideChatView(props: SideChatViewProps): React.ReactNode {
         failed: t('sideChatBlockFailed'),
         done: t('sideChatBlockDone'),
         noOutput: t('sideChatBlockNoOutput'),
+        // 0.2.1-alpha.1+ 的宿主类型必填每行可聚焦命令行的可读名（
+        // `terminal-command-labels` 升级项）；旧宿主忽略多余键。
+        commandLine: (line: number) => t('sideChatBlockCommandLine', { line }),
       },
       diff: { ...shared, ...codeCard },
       read: { ...shared, ...codeCard, window: (shown: number, total: number) => t('sideChatBlockWindow', { shown, total }) },

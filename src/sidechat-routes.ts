@@ -35,7 +35,6 @@ import {
   type Agent,
   type AgentSetup,
   type CreateAgentOptions,
-  type ModelSelectionRef,
   type ResumeAgentOptions,
 } from '@deepseek-ai/dsh-agent'
 import { snapshotSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
@@ -553,6 +552,20 @@ function brandedSelection(selection: SidechatModelSelection): {
 }
 
 /**
+ * The retired 0.2.0-generation model-selection ref, mirrored structurally:
+ * DSH 0.3.0-rc.1 removed the `ModelSelectionRef` type export from dsh-agent
+ * (the 0.2.2+ generation replaced the ref with the durable `agent.model`
+ * projection), but a 0.2.0-rc.2 host still consumes this face at runtime, so
+ * the fallback branch below keeps its shape locally.
+ */
+interface ModelSelectionRef {
+  /** The recorded selection (branded), or undefined until one is picked. */
+  current?: unknown
+  /** The assembled request snapshot the old controller reads. */
+  assembled?: unknown
+}
+
+/**
  * Hand the agent the model-selection seam, once per live agent. TWO
  * generations, feature-detected on `agent.model`:
  *
@@ -592,7 +605,12 @@ function ensureModelSelection(agent: Agent, childId: string): ModelSelectionRef 
     current: selection === undefined ? undefined : brandedSelection(selection),
     assembled: undefined,
   }
-  installModelSelection(agent.ctx, ref)
+  // Runtime cast: this branch only runs on the 0.2.0 generation, whose
+  // `installModelSelection(agentCtx, ref)` seeds the agent-scoped ref the old
+  // controller reads; the 0.3.0-rc.1 typings declare the newer one-argument
+  // form, so the ref argument is cast away here (the mirror-image of the
+  // 0.2.2-branch cast above, and equally feature-detected at runtime).
+  ;(installModelSelection as unknown as (agentCtx: typeof agent.ctx, ref: ModelSelectionRef) => () => void)(agent.ctx, ref)
   threadModelRefs.set(childId, ref)
   return ref
 }
