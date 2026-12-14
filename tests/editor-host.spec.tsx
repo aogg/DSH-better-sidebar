@@ -1110,7 +1110,7 @@ describe('EditorHost native-tab context-menu actions', { timeout: 35_000 }, () =
       expect(parent).toBeDefined()
       act(() => { parent!.click() })
       // 0.3.0-rc.1：子菜单面板是父 menu 的兄弟节点。
-      const parentMenuEl = parent.closest<HTMLElement>('[role="menu"]')
+      const parentMenuEl = parent!.closest<HTMLElement>('[role="menu"]')
       const vscodeRow = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
         .filter(item => item.closest('[role="menu"]') !== parentMenuEl)
         .find(el => el.textContent?.trim() === 'VS Code')
