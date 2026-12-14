@@ -24,7 +24,7 @@
  */
 import { Compartment, StateEffect, StateField, type Extension } from '@codemirror/state'
 import { EditorView, GutterMarker, activateHover, closeHoverTooltips, gutter } from '@codemirror/view'
-import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
+import { writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { GitBlameLine } from './api.ts'
 import { t } from './locales.ts'
 import css from './sidebar.module.css'

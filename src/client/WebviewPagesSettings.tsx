@@ -19,7 +19,7 @@
  * cwd 时禁用并提示。
  */
 import { useMemo, useState, useSyncExternalStore } from 'react'
-import { IconCloseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCloseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Context } from '../context-types.ts'
 import type { SessionScope } from './api.ts'
 import type { SidebarStore } from './state.ts'

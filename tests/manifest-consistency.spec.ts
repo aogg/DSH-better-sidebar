@@ -62,7 +62,13 @@ const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as P
  */
 const ID_PATTERN = /^(?!node_modules\/)(?:@[a-z0-9][a-z0-9-.]*\/[a-z0-9][a-z0-9-.]*|[a-z0-9][a-z0-9-.]*\/[a-z0-9][a-z0-9-.]*)$/
 
-/** Literal require() specifiers the frozen browser module table can answer. */
+/** Literal require() specifiers the frozen browser module table can answer.
+ *
+ *  The `/client` rows are the DSH 0.3.0-rc.1 spellings (the packages' browser
+ *  implementations moved behind that export subpath); the module loader
+ *  strips the suffix on 0.2.2-rc.5 and 0.3.0-rc.1 alike, so both spellings
+ *  resolve to the same implementation and stay allowed alongside the bare
+ *  names. */
 const CLIENT_REQUIRE_ALLOWED = new Set([
   'react',
   'react/jsx-runtime',
@@ -71,6 +77,8 @@ const CLIENT_REQUIRE_ALLOWED = new Set([
   'cordis',
   '@deepseek-ai/dsh-client-ui-slots',
   '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-slots/client',
+  '@deepseek-ai/dsh-client-ui-primitives/client',
 ])
 
 /** The registered `__ModuleLoader__.load({ id })` value of a built client bundle. */

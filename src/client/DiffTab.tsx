@@ -11,7 +11,7 @@
  * rendering goes through the shared {@link DiffFiles} renderer.
  */
 import { useMemo } from 'react'
-import { IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconRefreshOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SessionScope } from './api.ts'
 import type { SidebarDiffRef } from './state.ts'
 import { isNarrowWidth, useViewportSize } from './breakpoints.ts'

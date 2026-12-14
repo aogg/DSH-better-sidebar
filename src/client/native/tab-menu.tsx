@@ -26,7 +26,7 @@
  * path verbatim.
  */
 import type { ReactNode } from 'react'
-import { IconCopyOutlineRegular, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCopyOutlineRegular, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Context } from '../../context-types.ts'
 import { t } from '../locales.ts'
 import { relativeTo } from '../paths.ts'

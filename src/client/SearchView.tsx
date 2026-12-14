@@ -30,7 +30,7 @@ import {
   IconChevronRightOutlineRegular,
   IconClockOutlineRegular,
   IconCloseOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Context } from '../context-types.ts'
 import { api, type ContentSearchResult, type SessionScope } from './api.ts'
 import { builtinFileIcon } from './file-icons.tsx'

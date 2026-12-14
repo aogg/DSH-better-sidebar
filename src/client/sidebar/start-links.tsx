@@ -30,7 +30,7 @@
  */
 import { useCallback, useEffect, useState, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { IconCloseFillRegular, IconSettingsOutlineRegular, ShortcutKeys } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCloseFillRegular, IconSettingsOutlineRegular, ShortcutKeys } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Context } from '../../context-types.ts'
 import { changesTabIcon, filesTabIcon, historyTabIcon, searchTabIcon, sidechatTabIcon, tasksTabIcon, terminalTabIcon, webviewTabIcon, commandsTabIcon } from '../builtins/tab-icons.tsx'
 import { mountedSessionId } from '../native/surface.ts'

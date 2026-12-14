@@ -3,9 +3,10 @@
  * 二个数据源，src/client/native/guide-host-entries.ts)：宿主注册表里插件
  * registry 没有的 guide 入口——收集、registry 优先去重、打开路径、降级面。
  *
- * 数据面是宿主的公开服务（`ctx.get('sidebarRightTabs')` + `guide()`），两个
- * 支持版本（0.2.0-rc.2 / 0.2.2-rc.5）同形；打开走 `ctx.get('sidebarRight')`
- * 的 `openTab(kind)`——宿主 GuideBody 自己的 open 同源，插件终端 tile 已在用。
+ * 数据面是宿主的公开服务（`ctx.get('sidebarRightTabs')` + `guide()`），支持线
+ * 上的三个基线版本（0.2.0-rc.2 / 0.2.2-rc.5 / 0.3.0-rc.1）同形；打开走
+ * `ctx.get('sidebarRight')` 的 `openTab(kind)`——宿主 GuideBody 自己的 open
+ * 同源，插件终端 tile 已在用。
  */
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'

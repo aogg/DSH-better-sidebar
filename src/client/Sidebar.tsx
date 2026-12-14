@@ -27,7 +27,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type ReactNode } from 'react'
 import { useSyncExternalStore } from 'react'
 import clsx from 'clsx'
-import { IconCloseFillRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCloseFillRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Context } from '../context-types.ts'
 import { referenceInChat as referenceInChatShared } from './reference-in-chat.ts'
 import { DockFallback } from './sidebar/dock-fallback.tsx'
@@ -547,8 +547,9 @@ export function Sidebar(props: { ctx: Context; store: SidebarStore }) {
   /**
    * The tab context menu's "reveal in the file manager" row. The host's
    * open-in-app capability is the ONLY path this plugin reveals through
-   * (`ctx.remote.session.openWorkspacePath({action:'reveal'})`, shared with
-   * the explorer's own reveal row via `createOpenInApp`); a deployment
+   * (generation-blind: `remote.desktopFiles.open({action:'reveal'})` on
+   * DSH 0.3.0-rc.1, `remote.session.openWorkspacePath({action:'reveal'})`
+   * on 0.2.x — dispatched inside `createOpenInApp`); a deployment
    * without a desktop (plain web) answers false, which is logged and
    * otherwise a no-op — the bottom panel has no error strip to write to, and
    * a failed reveal must never take the strip down. Defined above the

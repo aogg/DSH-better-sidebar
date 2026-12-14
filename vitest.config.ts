@@ -9,10 +9,32 @@
  * which stubs css imports (the default `css: false`). The previous
  * `link:`-to-source-checkout install needed no such config: linked files sit
  * outside `node_modules` and are transformed by default.
+ *
+ * The `/client` aliases (DSH 0.3.0-rc.1 adaptation) point the migrated client
+ * imports at the packages' SOURCE client entry: on 0.3 the `./client` export
+ * resolves to `lib/client.js`, which is a frozen `__ModuleLoader__` chunk —
+ * executing it outside the loader crashes (no `window.__ModuleLoader__`), so
+ * tests must load the sources instead. `./src/*` is a published export on
+ * every supported dev baseline, so the target always resolves.
  */
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
 import { defineConfig } from 'vitest/config'
 
+const require = createRequire(import.meta.url)
+
+/** A client-ui package's source client entry (the test-safe `/client` target). */
+function clientSourceEntry(pkg: string): string {
+  return join(dirname(require.resolve(`${pkg}/package.json`)), 'src/client/index.ts')
+}
+
 export default defineConfig({
+  resolve: {
+    alias: {
+      '@deepseek-ai/dsh-client-ui-primitives/client': clientSourceEntry('@deepseek-ai/dsh-client-ui-primitives'),
+      '@deepseek-ai/dsh-client-ui-slots/client': clientSourceEntry('@deepseek-ai/dsh-client-ui-slots'),
+    },
+  },
   test: {
     // Bridge Node's `localStorage` accessor to jsdom's store (see the file).
     setupFiles: ['tests/setup.ts'],

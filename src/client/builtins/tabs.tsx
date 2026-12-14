@@ -35,7 +35,7 @@
  * run mints (id `cmd:<uuid>`, deliberately NO dedupeKey — every run is a new
  * tab; seed from commands-open.ts, xterm rides the terminal chunk).
  */
-import { IconCodeOutlineRegular, IconPanelLeftOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCodeOutlineRegular, IconPanelLeftOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   changesTabIcon, filesTabIcon, historyTabIcon, searchTabIcon, settingsTabIcon, sidechatTabIcon, tasksTabIcon, terminalTabIcon,
   webviewPageTabIcon, webviewTabIcon,

@@ -70,6 +70,13 @@ type ChunkFactory = (require: (spec: string) => unknown) => ChunkExports
  * (its seed row became bare-name `@deepseek-ai/dsh-client-store`) and no
  * chunk ever required it, so its row is gone; so are dsh-client-web-react /
  * dsh-client-schema-form, dropped back in DSH 0.1.0-rc.8.
+ *
+ * The `/client` rows are the 0.3.0-rc.1 spellings of the same two UI
+ * libraries (0.3 moved their browser implementations behind the `/client`
+ * export subpath, and migrated sources import that form). Both spellings
+ * resolve on every supported host line: the module loader strips the
+ * `/client` suffix on 0.2.2-rc.5 and 0.3.0-rc.1 alike, so the two rows
+ * import to the SAME implementation and one redundant probe is harmless.
  */
 export const CHUNK_EXTERNALS: readonly string[] = [
   'react',
@@ -79,6 +86,8 @@ export const CHUNK_EXTERNALS: readonly string[] = [
   'cordis',
   '@deepseek-ai/dsh-client-ui-slots',
   '@deepseek-ai/dsh-client-ui-primitives',
+  '@deepseek-ai/dsh-client-ui-slots/client',
+  '@deepseek-ai/dsh-client-ui-primitives/client',
 ]
 
 /** Chunk script endpoint served by the plugin host half (src/bundle-route.ts). */

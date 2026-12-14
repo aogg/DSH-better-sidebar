@@ -55,7 +55,16 @@ const NODE_BUILTINS = new Set([
   ...builtinModules.map(id => `node:${id}`),
 ])
 
-/** Module specifiers the web shell shares into the frozen module table (the official PLATFORM_MODULES list; `dsh-client-runtime` was removed upstream in DSH 0.1.2-alpha and no chunk requires it). */
+/** Module specifiers the web shell shares into the frozen module table (the official PLATFORM_MODULES list; `dsh-client-runtime` was removed upstream in DSH 0.1.2-alpha and no chunk requires it).
+ *
+ *  DSH 0.3.0-rc.1 moved the browser implementation of the client-ui packages
+ *  behind the `/client` export subpath (the package root became an empty Host
+ *  apply), so the bundles may carry BOTH spellings: the bare names stay
+ *  external for sources that still import them, and the `/client` forms stay
+ *  external for the migrated ones. Both resolve at runtime on every supported
+ *  host line — the client module loader strips the `/client` suffix
+ *  (0.2.2-rc.5 and 0.3.0-rc.1 alike), so the two specifiers are equivalent
+ *  in the frozen module table. */
 const CLIENT_EXTERNALS = [
   'react',
   'react/jsx-runtime',
@@ -64,6 +73,10 @@ const CLIENT_EXTERNALS = [
   'cordis',
   '@deepseek-ai/dsh-client-ui-slots',
   '@deepseek-ai/dsh-client-ui-primitives',
+  // 0.3.0-rc.1 subpath spellings (equivalent to the bare names above —
+  // see the block comment; kept external so the loader resolves them).
+  '@deepseek-ai/dsh-client-ui-slots/client',
+  '@deepseek-ai/dsh-client-ui-primitives/client',
 ]
 
 /**

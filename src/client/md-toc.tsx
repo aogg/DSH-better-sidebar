@@ -40,7 +40,7 @@ import {
   IconListPenOutlineRegular,
   IconPinFillRegular,
   IconPinOutlineRegular,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { api } from './api.ts'
 import { createPrefsWriter, type PrefsWriter } from './prefs.ts'
 import {

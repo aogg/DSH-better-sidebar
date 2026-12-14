@@ -29,7 +29,7 @@
  *   hand-off（webview-open.ts 同形）；宿主终端服务缺席时运行按钮禁用并提示。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { IconCloseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCloseOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { globToMatcher } from '../glob-match.ts'
 import { scanInteractionPoints, type InteractionPoint } from '../command-interaction.ts'
 import {

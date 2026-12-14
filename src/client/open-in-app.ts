@@ -5,12 +5,24 @@
  *
  * Two host facilities back this, and the adapter simply picks the right one:
  *
- * - The Host Remote (`ctx.remote.session`): `canOpenWorkspacePath()` reports
- *   whether this deployment can hand a path to a native desktop,
- *   `workspacePathApplications({path})` lists the OS handlers REGISTERED for
- *   one file, and `openWorkspacePath({path, action?, application?})` opens a
- *   path or reveals it in the file manager. The host validates the path and
- *   the application id before spawning anything.
+ * - The Host Remote, in the spelling of the running DSH line. The verified
+ *   desktop handoffs moved namespaces in 0.3.0-rc.1, and the adapter keeps
+ *   BOTH generations alive (this build supports 0.2.2-rc.5 AND 0.3.0-rc.1):
+ *   - DSH 0.3.0-rc.1 exposes them under `ctx.get('remote.desktopFiles')` —
+ *     `canOpen()` reports whether this deployment can hand a path to a
+ *     native desktop, `applications({path})` lists the OS handlers REGISTERED
+ *     for one file, and `open({path, action?, application?})` opens a path or
+ *     reveals it in the file manager.
+ *   - DSH 0.2.2-rc.5 shipped the same three operations under
+ *     `ctx.get('remote.session')` as `canOpenWorkspacePath()` /
+ *     `workspacePathApplications({path})` / `openWorkspacePath({path,
+ *     action?, application?})` (the 0.3 `remote.session` service still
+ *     exists but no longer carries them, so the shape probe tells the two
+ *     generations apart).
+ *   `remoteOf()` below resolves whichever namespace the running host
+ *   provides and funnels it into one internal dispatch, so the gestures stay
+ *   generation-blind. The host validates the path and the application id
+ *   before spawning anything.
  * - The host's webServer routes: `GET /open-in-app/apps` is the probed
  *   application CATALOG (menu order) and `POST /open-in-app/open` launches
  *   one catalog app on a DIRECTORY — the "open this workspace in VS Code"
@@ -18,7 +30,8 @@
  *   Remote first and falls back to the catalog route.
  *
  * Everything degrades to "no control" when the host says the desktop is
- * unavailable: the caller hides the section instead of offering dead rows.
+ * unavailable (or provides neither Remote namespace): the caller hides the
+ * section instead of offering dead rows.
  */
 import { hostT } from './locales.ts'
 
@@ -55,7 +68,26 @@ export interface OpenInApp {
   reveal(path: string): Promise<boolean>
 }
 
-/** The slice of `ctx.remote.session` this module calls (structurally typed). */
+/**
+ * The internal dispatch both host generations funnel into — the 0.3
+ * `remote.desktopFiles` method names, which the gestures below call
+ * exclusively. Each `remoteOf()` branch adapts one generation's face onto
+ * this shape, so no call site branches on the DSH version.
+ */
+interface RemoteHandle {
+  canOpen(): Promise<{ ok: boolean; value?: boolean }>
+  applications(request: { path: string }): Promise<{ ok: boolean; value?: readonly RawFileApplication[] }>
+  open(request: { path: string; action?: 'reveal'; application?: string }): Promise<{ ok: boolean }>
+}
+
+/** The slice of DSH 0.3.0-rc.1's `ctx.remote.desktopFiles` this module calls (structurally typed). */
+interface DesktopFilesRemote {
+  canOpen(): Promise<{ ok: boolean; value?: boolean }>
+  applications(request: { path: string }): Promise<{ ok: boolean; value?: readonly RawFileApplication[] }>
+  open(request: { path: string; action?: 'reveal'; application?: string }): Promise<{ ok: boolean }>
+}
+
+/** The slice of DSH 0.2.x's `ctx.remote.session` this module calls (structurally typed). */
 interface SessionRemote {
   canOpenWorkspacePath(): Promise<{ ok: boolean; value?: boolean }>
   workspacePathApplications(request: { path: string }): Promise<{ ok: boolean; value?: readonly RawFileApplication[] }>
@@ -85,22 +117,69 @@ function appLabel(id: string): string {
 }
 
 /**
- * The remote namespace, or undefined when the client assembly lacks it.
+ * The remote namespace of the running host generation, or undefined when the
+ * client assembly provides neither.
  *
- * Cordis throws when a service (or a nested property of one) is read without
- * a matching `inject` entry — the client bundle declares `remote` and
- * `remote.session` for exactly this call, but a composition that mounts the
- * sidebar without the Host Remote assembly must degrade to "no control"
- * instead of taking a render down with it, so the read is guarded.
+ * Every Remote namespace is its OWN Cordis service (`remote.desktopFiles` on
+ * 0.3.0-rc.1, `remote.session` on 0.2.x), so each is read by its FULL name:
+ * a full-name `ctx.get()` resolves the service through cordis' provision
+ * lookup, while a nested read (`ctx.get('remote').desktopFiles`) is validated
+ * against the bundle's `inject` list and throws
+ * `cannot get property "..." without inject` — an error a render path would
+ * otherwise swallow into a bogus "no control" verdict even on hosts that DO
+ * provide the capability. Each read is also structurally probed (typeof
+ * checks) before it is trusted: 0.3 still serves a `remote.session` service,
+ * just without the moved methods, and a composition that mounts the sidebar
+ * without the Host Remote assembly may throw on the read outright.
+ *
+ * The degradation to "no control" (both generations absent) is the EXPECTED
+ * plain-web shape, not an error — hence the silent, commented guards instead
+ * of log spam on every render of a desktop-less deployment.
  */
-function remoteOf(ctx: CtxLike): SessionRemote | undefined {
+function remoteOf(ctx: CtxLike): RemoteHandle | undefined {
+  // DSH 0.3.0-rc.1 first: the desktopFiles namespace carries the moved
+  // operations under their new names.
   try {
-    const remote = ctx.get('remote') as { session?: SessionRemote } | undefined | null
-    const session = remote?.session
-    return session !== undefined && typeof session.openWorkspacePath === 'function' ? session : undefined
+    const files = ctx.get('remote.desktopFiles') as DesktopFilesRemote | undefined | null
+    if (
+      files !== undefined && files !== null
+      && typeof files.canOpen === 'function'
+      && typeof files.applications === 'function'
+      && typeof files.open === 'function'
+    ) {
+      return {
+        canOpen: () => files.canOpen(),
+        applications: request => files.applications(request),
+        open: request => files.open(request),
+      }
+    }
   } catch {
-    return undefined
+    // The 0.3 namespace is absent here (0.2.x host, or an assembly without
+    // the Host Remote) — cordis throws on the unresolved read; fall through
+    // to the 0.2.x probe instead of failing the gesture.
   }
+  // DSH 0.2.x fallback: same three operations under the session namespace's
+  // older method names, adapted onto the 0.3-shaped dispatch.
+  try {
+    const session = ctx.get('remote.session') as SessionRemote | undefined | null
+    if (
+      session !== undefined && session !== null
+      && typeof session.canOpenWorkspacePath === 'function'
+      && typeof session.workspacePathApplications === 'function'
+      && typeof session.openWorkspacePath === 'function'
+    ) {
+      return {
+        canOpen: () => session.canOpenWorkspacePath(),
+        applications: request => session.workspacePathApplications(request),
+        open: request => session.openWorkspacePath(request),
+      }
+    }
+  } catch {
+    // Neither generation is reachable (plain web, or a composition without
+    // the Host Remote assembly): the caller hides the section. Expected
+    // degradation — see the doc comment above; no log on the hot path.
+  }
+  return undefined
 }
 
 /** Build the adapter for one client ctx. */
@@ -116,7 +195,7 @@ export function createOpenInApp(ctx: CtxLike): OpenInApp {
       availability = false
       return false
     }
-    probing ??= remote.canOpenWorkspacePath()
+    probing ??= remote.canOpen()
       .then(result => {
         availability = result.ok && result.value === true
         return availability
@@ -150,7 +229,9 @@ export function createOpenInApp(ctx: CtxLike): OpenInApp {
   const fileApps = async (path: string): Promise<readonly OpenInAppEntry[] | null> => {
     if (remote === undefined || !await probe()) return null
     try {
-      const result = await remote.workspacePathApplications({ path })
+      // Generation-blind: remoteOf() already adapted 0.2.x's
+      // workspacePathApplications onto this call.
+      const result = await remote.applications({ path })
       if (!result.ok || result.value === undefined) return null
       return result.value.map(app => ({
         id: app.id,
@@ -166,7 +247,9 @@ export function createOpenInApp(ctx: CtxLike): OpenInApp {
   const openViaRemote = async (path: string, application: string | undefined): Promise<boolean> => {
     if (remote === undefined) return false
     try {
-      const result = await remote.openWorkspacePath({
+      // Generation-blind: remoteOf() already adapted 0.2.x's
+      // openWorkspacePath onto this call.
+      const result = await remote.open({
         path,
         ...(application !== undefined ? { application } : {}),
       })
@@ -196,7 +279,9 @@ export function createOpenInApp(ctx: CtxLike): OpenInApp {
   const reveal = async (path: string): Promise<boolean> => {
     if (remote === undefined) return false
     try {
-      const result = await remote.openWorkspacePath({ path, action: 'reveal' })
+      // Generation-blind reveal: 0.3 `open({action:'reveal'})` /
+      // 0.2.x `openWorkspacePath({action:'reveal'})` — same wire shape.
+      const result = await remote.open({ path, action: 'reveal' })
       return result.ok
     } catch {
       return false

@@ -34,7 +34,7 @@ const pkg = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8')) as {
   name: string
   version: string
   repository?: { type?: string; url?: string }
-  engines?: { node?: string }
+  engines?: { node?: string; dsh?: string }
   dsh?: { bundle?: { patch?: string } }
   scripts?: Record<string, string>
   dependencies?: Record<string, string>
@@ -115,7 +115,7 @@ describe('DSH community-market manifest compatibility', () => {
     expect(pkg.version).toMatch(EXACT_SEMVER)
   })
 
-  it('keeps every DSH peer a floating range the host runtime can satisfy', () => {
+  it('keeps every DSH peer exactly on the published baseline-tuple alternation (0.2.0-rc.2 / 0.2.2-rc.5 / 0.3.0-rc.1)', () => {
     // DSH 0.1.7-rc.1 added a startup compatibility preflight
     // (packages/boot/app-boot/src/plugin-compatibility.ts): for every peer
     // named `@deepseek-ai/dsh` or `@deepseek-ai/dsh-*`, the host evaluates
@@ -124,24 +124,126 @@ describe('DSH community-market manifest compatibility', () => {
     // log nobody reads, no dialog, and `peerDependenciesMeta.optional` grants
     // no exemption. An exact pin (the style devDependencies use) or a
     // comparator carrying no prerelease (`^0.2.0`) would therefore make the
-    // plugin silently stop loading, so the published ranges must stay carets
-    // on the baseline tuple. `pnpm peers check` cannot see this: it validates
-    // the resolved dev tree, not the range shape a host will read.
+    // plugin silently stop loading, so the published ranges stay carets on
+    // baseline tuples. `pnpm peers check` cannot see this: it validates the
+    // resolved dev tree, not the range shape a host will read.
     //
-    // A caret NEVER spans a minor bump, even with `includePrerelease` on:
-    // `^0.1.7-rc.1` expands to `>=0.1.7-rc.1 <0.2.0-0`, so it rejects
-    // `0.2.0-rc.2` (measured: false) and a 0.2.0 host would disable the row
-    // instead of loading the plugin. The support line therefore moves WITH the
-    // baseline and is never widened to "cover both lines". (An explicit
-    // comparator behaves differently — `>=0.1.1-rc.2 <0.2.0` does admit
-    // `0.2.0-rc.2`, because only carets get the `-0` upper bound — which is why
-    // the assertion below pins the baseline tuple instead of accepting any
-    // caret that looks plausible.)
+    // Since the DSH 0.3.0-rc.1 adaptation the support line is a DELIBERATE
+    // widening across two host lines: each peer is the explicit alternation
+    // `^0.2.0-rc.2 || ^0.2.2-rc.5 || ^0.3.0-rc.1`. The single-caret hazard
+    // this spec used to guard against still holds — a caret never spans a
+    // minor bump even with `includePrerelease` on (`^0.1.7-rc.1` expands to
+    // `>=0.1.7-rc.1 <0.2.0-0` and rejects `0.2.0-rc.2`, measured: false) —
+    // which is exactly why the widening is an ALTERNATION of per-line carets
+    // rather than one stretched comparator: every alternative still covers
+    // only its own line, so the union covers precisely the published
+    // baselines and nothing else (see the satisfies assertions below).
     const peers = pkg.peerDependencies ?? {}
     const dshPeers = Object.keys(peers).filter(name => name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-'))
     expect(dshPeers.length).toBeGreaterThan(10)
     for (const name of dshPeers) {
-      expect(peers[name], name).toMatch(/^\^0\.2\.0-[a-z0-9.]+$/)
+      expect(peers[name], name).toBe('^0.2.0-rc.2 || ^0.2.2-rc.5 || ^0.3.0-rc.1')
     }
   })
+
+  it('the peer alternation admits both supported host lines and rejects the next line even with prereleases on', () => {
+    // The truth table under the host's own evaluator options
+    // ({ includePrerelease: true }): both 0.2.2-rc.5 and 0.3.0-rc.1 must
+    // satisfy, the 0.1.7 line must not, and 0.4.0-alpha.1 must stay out —
+    // the caret upper bounds carry `-0`, so even a next-line prerelease is
+    // beyond every alternative (this is the property one stretched caret
+    // could NOT give, and the reason the widening is an alternation).
+    const range = (pkg.peerDependencies ?? {})['@deepseek-ai/dsh-llm'] ?? ''
+    expect(satisfiesDsh('0.2.0-rc.2', range)).toBe(true)
+    expect(satisfiesDsh('0.2.2-rc.5', range)).toBe(true)
+    expect(satisfiesDsh('0.2.3-alpha.4', range)).toBe(true)
+    expect(satisfiesDsh('0.3.0-rc.1', range)).toBe(true)
+    expect(satisfiesDsh('0.1.7-rc.2', range)).toBe(false)
+    expect(satisfiesDsh('0.4.0-alpha.1', range)).toBe(false)
+  })
+
+  it('engines.dsh spans both supported host lines and keeps the 0.1.7 line out (an engines.dsh decides the preflight alone)', () => {
+    // When engines.dsh exists the dsh-app-boot preflight decides on IT alone
+    // (peers are ignored), with `includePrerelease: true`. The range is the
+    // upstream-0.35.1 shape moved down one line: floor stays 0.2.0-rc.2, the
+    // ceiling opens the 0.3 line and stops before 0.4.0.
+    const engines = pkg.engines?.dsh
+    expect(engines, 'engines.dsh').toBe('>=0.2.0-rc.2 <0.4.0')
+    expect(satisfiesDsh('0.2.0-rc.2', engines!)).toBe(true)
+    expect(satisfiesDsh('0.2.2-rc.5', engines!)).toBe(true)
+    expect(satisfiesDsh('0.2.3-alpha.4', engines!)).toBe(true)
+    expect(satisfiesDsh('0.3.0-rc.1', engines!)).toBe(true)
+    expect(satisfiesDsh('0.1.7-rc.2', engines!)).toBe(false)
+    // Documented boundary, pinned as the host truly evaluates it: the bare
+    // `<0.4.0` upper bound admits 0.4.0's early ALPHAS under
+    // includePrerelease (only carets get the `-0` upper). The published
+    // support contract is the peer alternation above; upstream 0.35.1 ships
+    // the identical engines shape (`>=0.3.0-rc.1 <0.4.0`), so this is the
+    // accepted, upstream-mirrored boundary — not a regression this package
+    // introduced.
+    expect(satisfiesDsh('0.4.0-alpha.1', engines!)).toBe(true)
+  })
 })
+
+/**
+ * A minimal SemVer precedence compare, enough for the truth tables this spec
+ * pins: numeric major/minor/patch, then the standard prerelease rules — a
+ * release outranks any prerelease of the same tuple, identifiers compare
+ * numerically when both are numeric, numeric < alphanumeric, otherwise
+ * ASCII-lex, and a shorter identifier list ranks lower. Build metadata is not
+ * used by any range this package publishes.
+ */
+function compareVersions(a: string, b: string): number {
+  const parse = (v: string): { core: number[]; pre: string[] } => {
+    const [core, pre] = v.split('-')
+    return { core: core!.split('.').map(Number), pre: pre === undefined ? [] : pre.split('.') }
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  for (let i = 0; i < 3; i++) {
+    if (pa.core[i] !== pb.core[i]) return pa.core[i]! < pb.core[i]! ? -1 : 1
+  }
+  if (pa.pre.length === 0 || pb.pre.length === 0) return pa.pre.length - pb.pre.length === 0 ? 0 : pa.pre.length === 0 ? 1 : -1
+  for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i++) {
+    const x = pa.pre[i]
+    const y = pb.pre[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    const nx = /^\d+$/.test(x) ? Number(x) : null
+    const ny = /^\d+$/.test(y) ? Number(y) : null
+    if (nx !== null && ny !== null) {
+      if (nx !== ny) return nx < ny ? -1 : 1
+    } else if (nx !== null) return -1
+    else if (ny !== null) return 1
+    else if (x !== y) return x < y ? -1 : 1
+  }
+  return 0
+}
+
+/**
+ * The host preflight's evaluator for the TWO range shapes this package
+ * publishes (a `^0.x.y[-pre]` caret, or an explicit `>=a <b` comparator
+ * pair), always under `includePrerelease: true`: a prerelease version
+ * matches whenever it falls inside the comparator interval, without the
+ * same-tuple restriction plain satisfies applies. Anything else throws — a
+ * future range edit must extend this evaluator consciously instead of
+ * silently passing a shape it does not understand.
+ */
+function satisfiesDsh(version: string, range: string): boolean {
+  return range.split('||').some(part => {
+    const clause = part.trim()
+    const caret = /^\^(\d+)\.(\d+)\.(\d+(?:-[0-9A-Za-z.-]+)?)$/.exec(clause)
+    if (caret !== null) {
+      const [, major, minor, patchPre] = caret
+      if (major !== '0') throw new Error(`market-manifest spec: caret on major "${major}" is not a shape this package publishes`)
+      // `^0.m.p` spans one minor line with the `-0` upper: >=0.m.p <0.(m+1).0-0.
+      const lower = `${major}.${minor}.${patchPre}`
+      return compareVersions(version, lower) >= 0 && compareVersions(version, `0.${Number(minor) + 1}.0-0`) < 0
+    }
+    const pair = /^>=([0-9A-Za-z.-]+)\s*<([0-9A-Za-z.-]+)$/.exec(clause)
+    if (pair !== null) {
+      return compareVersions(version, pair[1]!) >= 0 && compareVersions(version, pair[2]!) < 0
+    }
+    throw new Error(`market-manifest spec: unsupported range clause "${clause}" — extend satisfiesDsh()`)
+  })
+}

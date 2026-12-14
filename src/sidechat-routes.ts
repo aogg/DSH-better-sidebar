@@ -27,7 +27,9 @@
  */
 import { randomUUID } from 'node:crypto'
 import { createUserMessage, ReasoningEffortId, type ContentBlock, type UserMessage } from '@deepseek-ai/dsh-llm'
-import type { MessageId } from '@deepseek-ai/dsh-llm/brand'
+// `MessageId` 走 `./types` 子路径：DSH 0.3.0-rc.1 删除了 `dsh-llm/brand` 导出
+// （`./types` 在 0.2.2-rc.5 与 0.3.0-rc.1 都存在），brand 命名空间整体退场。
+import type { MessageId } from '@deepseek-ai/dsh-llm/types'
 import {
   installModelSelection,
   type Agent,

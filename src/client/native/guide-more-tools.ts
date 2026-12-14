@@ -40,7 +40,7 @@
  * 字形（plugin-pinwheel / plus）。
  */
 import { createElement, type ReactNode } from 'react'
-import { IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconPluginPinwheelOutlineRegular, IconPlusOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Context } from '../../context-types.ts'
 import { t } from '../locales.ts'
 

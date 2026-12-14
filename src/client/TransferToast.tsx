@@ -14,7 +14,7 @@
  */
 import { useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { IconCheckOutlineRegular, IconCloseFillRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCheckOutlineRegular, IconCloseFillRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { t } from './locales.ts'
 import { cancelTransfer, dismissTransfer, getTransferView, subscribeTransferView } from './transfer-client.ts'
 import css from './transfer-toast.module.css'

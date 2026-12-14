@@ -90,7 +90,7 @@
  */
 import { Component, createElement, useEffect, useRef, useState, useReducer, type ErrorInfo, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { Menu, ShortcutKeys } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Menu, ShortcutKeys } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Context } from '../../context-types.ts'
 import { terminalTabIcon } from '../builtins/tab-icons.tsx'
 import { t, type CopyKey } from '../locales.ts'

@@ -47,7 +47,7 @@
  * poll); this component is purely presentational.
  */
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from 'react'
-import { IconChevronRightOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconChevronRightOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { relativeTime, t } from '../locales.ts'
 import { builtinFileIcon, builtinFolderIcon } from '../file-icons.tsx'
 import { formatBytes } from '../diff/rows.ts'

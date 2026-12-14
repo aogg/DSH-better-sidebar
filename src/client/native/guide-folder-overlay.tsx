@@ -12,7 +12,7 @@
  * `data-dsh-guide-tile` 锚——落点解析的 tile 查询绝不能命中浮层）。
  */
 import type { ReactNode } from 'react'
-import { Modal, ShortcutKeys } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Modal, ShortcutKeys } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { FolderGridTile } from './guide-grid.tsx'
 import css from './guide-folder-overlay.module.css'
 

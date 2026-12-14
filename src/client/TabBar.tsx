@@ -15,7 +15,7 @@ import clsx from 'clsx'
 import { pointerMenuAnchor } from './menu-anchor.ts'
 import {
   IconCloseFillRegular, IconCopyOutlineRegular, IconPlusOutlineRegular, Menu, writeClipboard,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SidebarTab } from './state.ts'
 import { t } from './locales.ts'
 import { relativeTo } from './paths.ts'

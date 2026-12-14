@@ -22,7 +22,7 @@
  * The terminal `turn/end` reason and a failed attempt's embedded finish chunk
  * both map onto one visible `error` row per turn.
  */
-import type { DiffHunk, ReadBlockLine } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { DiffHunk, ReadBlockLine } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SidebarHistoryEntry } from '../context-types.ts'
 import { isContextInjectionMessage, SIDE_BOUNDARY_PROMPT } from '../sidechat-core.ts'
 
