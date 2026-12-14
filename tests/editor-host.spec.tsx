@@ -1109,7 +1109,10 @@ describe('EditorHost native-tab context-menu actions', { timeout: 35_000 }, () =
         .find(el => el.getAttribute('aria-haspopup') === 'menu')
       expect(parent).toBeDefined()
       act(() => { parent!.click() })
-      const vscodeRow = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menu"] [role="menuitem"]')]
+      // 0.3.0-rc.1：子菜单面板是父 menu 的兄弟节点。
+      const parentMenuEl = parent.closest<HTMLElement>('[role="menu"]')
+      const vscodeRow = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+        .filter(item => item.closest('[role="menu"]') !== parentMenuEl)
         .find(el => el.textContent?.trim() === 'VS Code')
       expect(vscodeRow).toBeDefined()
       await act(async () => {
@@ -1236,7 +1239,10 @@ describe('EditorHost add-to-search redirect', { timeout: 35_000 }, () => {
       .find(el => el.getAttribute('aria-haspopup') === 'menu' && el.textContent?.trim() === 'Add to Search')
     if (parent === undefined) throw new Error('Add to Search submenu not found')
     act(() => { parent.click() })
-    const child = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menu"] [role="menuitem"]')]
+    // 0.3.0-rc.1：子菜单面板是父 menu 的兄弟节点。
+    const parentMenuEl2 = parent.closest<HTMLElement>('[role="menu"]')
+    const child = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .filter(item => item.closest('[role="menu"]') !== parentMenuEl2)
       .find(el => el.textContent?.trim() === childLabel)
     if (child === undefined) throw new Error(`submenu child not found: ${childLabel}`)
     act(() => { child.click() })

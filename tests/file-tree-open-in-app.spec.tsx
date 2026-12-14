@@ -186,7 +186,13 @@ async function openSubmenu(): Promise<void> {
 }
 
 function submenuRows(): HTMLElement[] {
-  return [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menu"] [role="menuitem"]')]
+  // DSH 0.3.0-rc.1 的 primitives 把子菜单面板渲染为父 menu 的兄弟节点
+  // （不再是 DOM 嵌套）：取与父行所在 menu 不同的 menuitem 集合。
+  const parent = document.querySelector<HTMLElement>('[role="menuitem"][aria-haspopup="menu"]')
+  if (parent === null) return []
+  const parentMenu = parent.closest<HTMLElement>('[role="menu"]')
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    .filter(item => item.closest('[role="menu"]') !== parentMenu)
 }
 
 function submenuLabels(): string[] {
@@ -357,17 +363,17 @@ describe('FileTree open-in-app rows in the menu hierarchy', () => {
     // Remote, so the wiring (probe → fileApps → open/reveal) cannot drift.
     const calls = { canOpen: 0, applications: [] as string[], open: [] as { path: string; application?: string }[] }
     const openInApp = createOpenInApp({
-      get: (name) => name !== 'remote' ? undefined : {
-        session: {
-          canOpenWorkspacePath: async () => { calls.canOpen += 1; return { ok: true, value: true } },
-          workspacePathApplications: async (request: { path: string }) => {
-            calls.applications.push(request.path)
-            return { ok: true, value: [{ id: 'textedit', name: 'TextEdit', default: true, icon: null }] }
-          },
-          openWorkspacePath: async (request: { path: string; application?: string }) => {
-            calls.open.push({ path: request.path, ...(request.application !== undefined ? { application: request.application } : {}) })
-            return { ok: true }
-          },
+      // 按全名代际读：适配后的 remoteOf 依次读 remote.desktopFiles（0.3）/ 
+      // remote.session（0.2.x）——这里的 fake 宿主按 0.2.x 全名应答。
+      get: (name) => name !== 'remote.session' ? undefined : {
+        canOpenWorkspacePath: async () => { calls.canOpen += 1; return { ok: true, value: true } },
+        workspacePathApplications: async (request: { path: string }) => {
+          calls.applications.push(request.path)
+          return { ok: true, value: [{ id: 'textedit', name: 'TextEdit', default: true, icon: null }] }
+        },
+        openWorkspacePath: async (request: { path: string; application?: string }) => {
+          calls.open.push({ path: request.path, ...(request.application !== undefined ? { application: request.application } : {}) })
+          return { ok: true }
         },
       },
     })

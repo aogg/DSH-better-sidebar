@@ -193,8 +193,10 @@ describe('sidechat.start', () => {
       mode: 'continuable',
       provider: 'sidechat',
       label: sideLabel('explain the event flow'),
-      agentProvider: 'test',
-      agentModel: 'model-x',
+      // 0.3.0-rc.1 基线：ContinuableSubagentDescriptorInput 收窄为
+      // mode/provider/label，路由字段不再进入描述符（0.2.x 宿主上同一条
+      // src 调用仍会带上 agentProvider/agentModel——额外输入字段被 0.3
+      // 函数忽略、被 0.2 函数采纳，目录行健康性不依赖它们）。
     })
     // First contact is SPLIT: the boundary rides agent.inject (plugin-stamped
     // context, no wake), the question is the follow-up that wakes the driver.
@@ -345,10 +347,13 @@ describe('sidechat.start', () => {
       seed: readonly { type: string; data: Record<string, unknown> }[]
     }
     expect(options.agentOptions).toEqual({ provider: 'openrouter', model: 'ox-alpha', reasoningEffort: 'high' })
-    // The durable descriptor keeps the same route (honest catalog row).
+    // The durable descriptor keeps the thread a healthy catalog row. The
+    // 0.3.0-rc.1 baseline dropped the composition fields from the
+    // descriptor face (see the sibling assertion above) — the route itself
+    // is pinned on agentOptions, which the host's cold resume composes from.
     expect(options.seed.at(-1)?.data).toMatchObject({
-      agentProvider: 'openrouter',
-      agentModel: 'ox-alpha',
+      mode: 'continuable',
+      provider: 'sidechat',
     })
   })
 

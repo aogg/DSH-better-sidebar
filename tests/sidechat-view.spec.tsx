@@ -26,7 +26,7 @@ import { SideChatView, consumeSidechatSeed } from '../src/client/SideChatView.ts
 import { threadsChannelResetForTests } from '../src/client/use-sidechat-push.ts'
 import { markSidechatThreadRead, sidechatReadAt } from '../src/client/sidechat-unread.ts'
 import { sidechatWindows } from '../src/client/sidechat-windows.ts'
-import * as primitives from '@deepseek-ai/dsh-client-ui-primitives'
+import * as primitives from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { attachLocale } from '../src/client/locales.ts'
 import css from '../src/client/SideChatView.module.css'
 import type { Context, SidebarSessionList, SidebarSessionSummary } from '../src/context-types.ts'

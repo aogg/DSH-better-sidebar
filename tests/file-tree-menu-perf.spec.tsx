@@ -264,7 +264,11 @@ describe('FileTree context-menu cost', () => {
       .find(item => item.getAttribute('aria-haspopup') === 'menu')
     expect(parent).toBeDefined()
     await act(async () => { parent!.click(); await Promise.resolve() })
-    const submenuLabels = [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menu"] [role="menuitem"]')]
+    // 0.3.0-rc.1：子菜单面板是父 menu 的兄弟节点（见 file-tree-open-with 的说明）。
+    const parentRow = document.querySelector<HTMLElement>('[role="menuitem"][aria-haspopup="menu"]')
+    const parentMenuEl = parentRow?.closest<HTMLElement>('[role="menu"]') ?? null
+    const submenuLabels = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      .filter(item => item.closest('[role="menu"]') !== parentMenuEl)
       .map(item => item.textContent?.trim())
     // The default handler is hoisted to level 1; the rest of the list is
     // already there (no disabled Loading row).

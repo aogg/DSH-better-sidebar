@@ -119,7 +119,13 @@ function menuItems(): HTMLElement[] {
 }
 
 function submenuRows(): HTMLElement[] {
-  return [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menu"] [role="menuitem"]')]
+  // DSH 0.3.0-rc.1 的 primitives 把子菜单面板渲染为父 menu 的兄弟节点
+  // （不再是 DOM 嵌套）：取与父行所在 menu 不同的 menuitem 集合。
+  const parent = document.querySelector<HTMLElement>('[role="menuitem"][aria-haspopup="menu"]')
+  if (parent === null) return []
+  const parentMenu = parent.closest<HTMLElement>('[role="menu"]')
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    .filter(item => item.closest('[role="menu"]') !== parentMenu)
 }
 
 function submenuParent(): HTMLElement {
@@ -198,7 +204,7 @@ describe('FileTree plugin open-with menu', () => {
     expect(harness.onToggleOpenWithPin).toHaveBeenCalledWith('cursor')
     expect(harness.onOpenWith).not.toHaveBeenCalled()
     // The menu (and the submenu) stayed open.
-    expect(document.querySelector('[role="menu"] [role="menu"]')).not.toBeNull()
+    expect(submenuRows().length).toBeGreaterThan(0)
   })
 
   it('selecting a submenu child invokes onOpenWith with the row path and closes the menu', async () => {
@@ -209,7 +215,7 @@ describe('FileTree plugin open-with menu', () => {
     act(() => { zedRow.click() })
     expect(harness.onOpenWith).toHaveBeenCalledWith('zed', '/tmp/a.ts')
     // Selecting closes the row menu entirely.
-    expect(document.querySelector('[role="menu"] [role="menu"]')).toBeNull()
+    expect(submenuRows().length).toBe(0)
     expect(menuItems()).toHaveLength(0)
   })
 

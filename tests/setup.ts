@@ -22,3 +22,23 @@ if (storage !== undefined) {
     writable: true,
   })
 }
+
+/**
+ * jsdom 缺失 API 兜底（DSH 0.3.0-rc.1 编译基线适配）：0.3 的 client-ui 包
+ * 源码（vitest 经 vitest.config.ts 的 `/client` alias 加载的就是源码）在
+ * 组件里使用 `ResizeObserver`，插件源码的树面板平滑滚动使用
+ * `scrollTo`——jsdom 两者都不提供。旧基线（0.2.0-rc.2 构建产物）没有这两
+ * 条路径，所以此前不需要。只在缺失时补最小桩（记录性 no-op），存在则不碰。
+ */
+const g = globalThis as Record<string, unknown>
+if (typeof g.ResizeObserver === 'undefined') {
+  class ResizeObserverStub {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+  g.ResizeObserver = ResizeObserverStub
+}
+if (typeof g.Element !== 'undefined' && typeof (g.Element as { prototype: Record<string, unknown> }).prototype.scrollTo === 'undefined') {
+  ;(g.Element as { prototype: Record<string, unknown> }).prototype.scrollTo = (): void => {}
+}

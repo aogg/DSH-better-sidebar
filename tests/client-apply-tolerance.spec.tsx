@@ -183,7 +183,8 @@ afterEach(() => {
 
 describe('client apply boot tolerance', () => {
   it('declares the full inject list (the client bundle must not lose service keys)', () => {
-    expect(applyInject).toEqual(['slots', 'sessions', 'locale', 'modules', 'connection', 'remote', 'remote.session'])
+    // 0.3.0-rc.1 适配：remote 命名空间按全名代际读取，inject 收窄为 6 项。
+    expect(applyInject).toEqual(['slots', 'sessions', 'locale', 'modules', 'connection', 'remote'])
   })
 
   it('registers every effect and never throws on a clean context', async () => {

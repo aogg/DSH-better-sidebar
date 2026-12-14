@@ -80,7 +80,13 @@ function submenuParent(label: string): HTMLElement {
 }
 
 function submenuRows(): HTMLElement[] {
-  return [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menu"] [role="menuitem"]')]
+  // DSH 0.3.0-rc.1 的 primitives 把子菜单面板渲染为父 menu 的兄弟节点
+  // （不再是 DOM 嵌套）：取与父行所在 menu 不同的 menuitem 集合。
+  const parent = document.querySelector<HTMLElement>('[role="menuitem"][aria-haspopup="menu"]')
+  if (parent === null) return []
+  const parentMenu = parent.closest<HTMLElement>('[role="menu"]')
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    .filter(item => item.closest('[role="menu"]') !== parentMenu)
 }
 
 /** The tree row (file or directory) printing exactly this name. */

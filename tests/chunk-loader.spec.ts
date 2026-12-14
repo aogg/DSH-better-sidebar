@@ -424,6 +424,9 @@ describe('revalidateChunksOnReactivate (HMR re-activation keeps unchanged chunks
 
 describe('externals contract', () => {
   it('the loader resolves exactly the platform externals the chunk builds keep external', () => {
+    // 0.3.0-rc.1 适配：`/client` 两行是同两个 UI 库的 0.3 子路径拼写——模块
+    // 加载器 stripClientSuffix 在 0.2.2-rc.5 与 0.3.0-rc.1 都把两种拼写解析
+    // 到同一实现，超集安全（loader 只回答 chunk 实际要的词）。
     expect(CHUNK_EXTERNALS).toEqual([
       'react',
       'react/jsx-runtime',
@@ -432,6 +435,8 @@ describe('externals contract', () => {
       'cordis',
       '@deepseek-ai/dsh-client-ui-slots',
       '@deepseek-ai/dsh-client-ui-primitives',
+      '@deepseek-ai/dsh-client-ui-slots/client',
+      '@deepseek-ai/dsh-client-ui-primitives/client',
     ])
   })
 })
