@@ -5,14 +5,16 @@
  * md previews can be open at once) render the same answer — toggling the pin
  * in one preview re-renders the others in the same tick. Persistence is the
  * caller's job: the toggling component writes `tocPinned` through its own
- * lazily-created {@link createPrefsWriter} (the factory rule — no
+ * lazily-created {@link createHighfreqWriter} (the factory rule — no
  * module-level writer singleton), while this module only owns the in-memory
- * value, the fan-out, and the ONE settings read that seeds the store on the
- * first mount of a page load. Any read failure silently keeps `false`, the
+ * value, the fan-out, and the ONE high-frequency read that seeds the store on
+ * the first mount of a page load. `tocPinned` lives in the plugin's own
+ * high-frequency storage (src/highfreq-store.ts) since the settings-seam
+ * migration — a settings save must not rewrite the profile patch for a
+ * field this frequently toggled. Any read failure silently keeps `false`, the
  * same fallback posture as `loadPrefs`.
  */
-import { api } from './api.ts'
-import { parsePrefs } from './prefs.ts'
+import { highfreqGet } from './highfreq-api.ts'
 
 /** A store subscriber; invoked after the value changed. */
 type PinListener = () => void
@@ -58,16 +60,19 @@ export function setMdTocPinned(next: boolean): void {
 /**
  * Seed the store from the persisted preference, ONCE per page load (the
  * module-level promise guard — every MdToc mount calls this, only the first
- * call reaches the wire). Only `true` is ever written into the store, so a
- * late-resolving seed can not unpin a toggle that already happened; a failed
- * read (route rejected, malformed value) silently keeps the default `false`.
+ * call reaches the wire). The value rides the high-frequency storage route
+ * ('highfreq.get', src/highfreq-store.ts) since the settings-seam migration.
+ * Only `true` is ever written into the store, so a late-resolving seed can
+ * not unpin a toggle that already happened; a failed read (route rejected,
+ * malformed value) silently keeps the default `false` — the outline must
+ * stay usable when the storage channel is missing, hence the caught read.
  */
 export function seedMdTocPinPref(): void {
   if (seedPromise !== null) return
   seedPromise = (async () => {
     try {
-      const view = await api.settingsGet()
-      if (!userTouched && parsePrefs(view.value).tocPinned) {
+      const view = await highfreqGet()
+      if (!userTouched && view.value.tocPinned === true) {
         pinned = true
         notify()
       }

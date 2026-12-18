@@ -15,6 +15,7 @@ import {
   clampRightbarRatio,
   type SidebarPrefs,
 } from '../prefs-shared.ts'
+import { highfreqGet, overlayHighfreqValues } from './highfreq-api.ts'
 
 export {
   EXPLORER_EXCLUDE_DEFAULTS,
@@ -149,14 +150,25 @@ function booleanMapOf(value: unknown): Record<string, boolean> {
 
 /**
  * Read the resolved side card preferences through the plugin's settings route.
+ * The two migrated high-frequency fields (`rightbarOpenRatio` / `tocPinned`,
+ * see src/highfreq-store.ts) no longer live in the settings document after the
+ * one-time migration, so their CURRENT values ride the high-frequency storage:
+ * the read runs in parallel and overlays the parsed settings value (a failed
+ * high-frequency read simply skips the overlay — the settings/defaults answer
+ * stands, exactly the pre-migration posture).
  * @param settings - the settings wire face (the plugin api by default).
  * @returns validated prefs, or the schema defaults when the route rejects,
  * the namespace is absent, or a stored value violates the contract.
  */
 export async function loadPrefs(settings: SidebarSettingsClient): Promise<SidebarPrefs> {
   try {
-    const view = await settings.settingsGet()
-    return parsePrefs(view.value)
+    const [view, highfreq] = await Promise.all([
+      settings.settingsGet(),
+      // 高频通道失败不阻塞偏好装载：回落 settings 值/默认值（与外层 catch 同一
+      // 姿态——侧卡必须在设置面缺失时照常工作）。
+      highfreqGet().catch(() => undefined),
+    ])
+    return overlayHighfreqValues(parsePrefs(view.value), highfreq?.value)
   } catch {
     // Transport/fence rejection or a malformed response: keep the defaults.
     return { ...SIDEBAR_PREFS_DEFAULTS }
@@ -194,8 +206,19 @@ export interface BootDecision {
 
 export async function loadBootDecision(settings: SidebarSettingsClient): Promise<BootDecision> {
   try {
-    const view = await settings.settingsGet()
-    return { prefs: parsePrefs(view.value), suspended: view.externalDisable === true }
+    // ONE round trip per channel, in parallel: the settings document answers
+    // the stable preferences + the external-disable flag, the high-frequency
+    // storage answers the two migrated fields (width ratio / toc pin). A
+    // high-frequency failure must never stall the boot: its overlay is
+    // skipped and the settings/defaults answer stands.
+    const [view, highfreq] = await Promise.all([
+      settings.settingsGet(),
+      highfreqGet().catch(() => undefined),
+    ])
+    return {
+      prefs: overlayHighfreqValues(parsePrefs(view.value), highfreq?.value),
+      suspended: view.externalDisable === true,
+    }
   } catch {
     return { prefs: { ...SIDEBAR_PREFS_DEFAULTS }, suspended: false }
   }

@@ -156,6 +156,17 @@ export interface SidebarPrefs {
    * preference is read once per page load and toggled live from the pin
    * button beside the outline button (not a settings-page row). Off by
    * default: the outline stays a click-open popover.
+   *
+   * HIGH-FREQUENCY STORAGE (migration): the persisted VALUE moved to the
+   * plugin's own storage file (`~/.dsh/storages/`, see src/highfreq-store.ts)
+   * — a settings save rewrites the profile patch and reloads every plugin,
+   * too expensive for a field this frequently written. The FIELD STAYS
+   * DECLARED here and in the host schema on purpose: the settings seam
+   * refuses fields the schema does not declare, so undeclaring it would make
+   * the stored old value unreadable AND the one-time migration's delete
+   * (settings.mutate unset) illegal — while an old host reading the cleaned
+   * new document just resolves the schema default, which this field's absent
+   * key already means.
    */
   tocPinned: boolean
   /**
@@ -168,6 +179,15 @@ export interface SidebarPrefs {
   /**
    * The right sidebar's open width as a ratio of the viewport — see
    * {@link RIGHTBAR_RATIO_DEFAULT} and friends for the contract.
+   *
+   * HIGH-FREQUENCY STORAGE (migration): the persisted VALUE moved to the
+   * plugin's own storage file (`~/.dsh/storages/`, see src/highfreq-store.ts)
+   * — the width write-back fires on every drag settle (800ms debounce), the
+   * highest-frequency write of the whole sidebar, and a settings save
+   * rewrites the profile patch and reloads every plugin. The FIELD STAYS
+   * DECLARED (same reasoning as {@link SidebarPrefs.tocPinned}): undeclaring
+   * it would strand the stored old value and make the migration's delete
+   * illegal, while a cleaned document already resolves to the default here.
    */
   rightbarOpenRatio: number
   /**

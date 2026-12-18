@@ -1,6 +1,16 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { loadBootDecision, loadExternalDisable, loadPrefs, type SidebarSettingsClient } from '../src/client/prefs.ts'
 import { SIDEBAR_PREFS_DEFAULTS } from '../src/prefs-shared.ts'
+
+// 高频通道只桩掉 wire 调用（highfreqGet），覆盖逻辑用真实现——迁移后两个字段
+// 的真值源在 highfreq 存储，装载链要并行拉取并 overlay，Node 环境没有 /sidebar
+// 路由。
+vi.mock('../src/client/highfreq-api.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/client/highfreq-api.ts')>()
+  return { ...actual, highfreqGet: vi.fn(async () => ({ value: {}, revision: 0 })) }
+})
+
+import { highfreqGet } from '../src/client/highfreq-api.ts'
 
 /** A fake settings wire face whose settingsGet resolves to one raw value. */
 const wire = (value: unknown): SidebarSettingsClient => ({
@@ -287,5 +297,30 @@ describe('boot decision (one fetch for prefs + external disable)', () => {
     const decision = await loadBootDecision(wire({ customCss: 'html { }' }))
     expect(decision.suspended).toBe(false)
     expect(decision.prefs.customCss).toBe('html { }')
+  })
+
+  it('overlays the migrated high-frequency values onto the parsed settings document', async () => {
+    // 迁移后 settings 文档不带 rightbarOpenRatio/tocPinned（解析结果=默认值），
+    // 装载链用高频现值盖回。
+    vi.mocked(highfreqGet).mockResolvedValueOnce({ value: { rightbarOpenRatio: 0.414, tocPinned: true }, revision: 3 })
+    const decision = await loadBootDecision(wire({}))
+    expect(decision.prefs.rightbarOpenRatio).toBe(0.414)
+    expect(decision.prefs.tocPinned).toBe(true)
+    expect(decision.prefs.customCss).toBe('')
+    // loadPrefs 同一姿态。
+    vi.mocked(highfreqGet).mockResolvedValueOnce({ value: { rightbarOpenRatio: 0.5 }, revision: 4 })
+    expect((await loadPrefs(wire({}))).rightbarOpenRatio).toBe(0.5)
+  })
+
+  it('skips the overlay when the high-frequency route fails (settings/defaults stand)', async () => {
+    vi.mocked(highfreqGet).mockRejectedValueOnce(new Error('route rejected'))
+    const decision = await loadBootDecision(wire({ rightbarOpenRatio: 0.5, tocPinned: true }))
+    expect(decision.prefs.rightbarOpenRatio).toBe(0.5)
+    expect(decision.prefs.tocPinned).toBe(true)
+    // 旧文档两键缺席（迁移后）+ 高频失败：回落默认值。
+    vi.mocked(highfreqGet).mockRejectedValueOnce(new Error('route rejected'))
+    const fallback = await loadBootDecision(wire({}))
+    expect(fallback.prefs.rightbarOpenRatio).toBe(SIDEBAR_PREFS_DEFAULTS.rightbarOpenRatio)
+    expect(fallback.prefs.tocPinned).toBe(SIDEBAR_PREFS_DEFAULTS.tocPinned)
   })
 })

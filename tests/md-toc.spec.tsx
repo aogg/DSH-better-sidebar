@@ -10,7 +10,7 @@
  * active-entry computation and the panel's own centering scroll.
  */
 // @vitest-environment jsdom
-import { describe, expect, it, beforeEach, vi } from 'vitest'
+import { afterEach, describe, expect, it, beforeEach, vi } from 'vitest'
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { act } from 'react-dom/test-utils'
@@ -23,19 +23,25 @@ setupReactAct()
 const scrollIntoView = vi.fn()
 Element.prototype.scrollIntoView = scrollIntoView
 
-// The pin store seeds itself through the real api module and the toggle
-// persists through a PrefsWriter — both need a mock: jsdom has no settings
-// route, and the specs asserting the persisted patch want a recording wire.
-// Defaults answer an empty document and accept every write; the seed spec
-// overrides settingsGet's reply.
-vi.mock('../src/client/api.ts', () => ({
-  api: {
-    settingsGet: vi.fn(async () => ({ value: {}, revision: 1 })),
-    settingsUpdate: vi.fn(async () => ({ value: {}, revision: 2 })),
-  },
-}))
+// The pin store seeds itself through the high-frequency channel
+// (src/client/highfreq-api.ts → /sidebar/api/highfreq.get) and the toggle
+// persists through a high-frequency writer — both ride fetch, which jsdom
+// lacks: stub the global with envelope answers (the api.ts call() envelope
+// shape), so the REAL channel logic (revision cache, queue) runs. Defaults
+// answer an empty storage and accept every write; the seed spec overrides the
+// get reply.
+const defaultFetchImpl = async (url: RequestInfo | URL): Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }> => {
+  const target = String(url)
+  const isUpdate = target.includes('highfreq.update')
+  return {
+    ok: true,
+    status: 200,
+    // 信封 value = HighfreqView（{ value, revision }），与宿主路由同形。
+    json: async () => ({ ok: true, value: { value: isUpdate ? { tocPinned: true } : {}, revision: isUpdate ? 2 : 1 } }),
+  }
+}
+const fetchMock = vi.fn(defaultFetchImpl)
 
-import { api } from '../src/client/api.ts'
 import { resetMdTocPinStoreForTests } from '../src/client/md-toc-pin.ts'
 import { t } from '../src/client/locales.ts'
 
@@ -77,14 +83,20 @@ async function unmount(root: Root): Promise<void> {
 
 beforeEach(() => {
   // The pin store is module-global: every spec starts from the pristine
-  // store, and the api mocks from their default documents.
+  // store, and the fetch stub from its default envelope answers. Both the
+  // stub itself and its implementation must be re-armed EVERY test —
+  // afterEach's unstub drops the former, and a spec's mockImplementation
+  // (the seed spec pins a pinned storage) must not leak into the next.
+  vi.stubGlobal('fetch', fetchMock)
+  fetchMock.mockReset()
+  fetchMock.mockImplementation(defaultFetchImpl)
   resetMdTocPinStoreForTests()
   document.body.innerHTML = ''
   scrollIntoView.mockClear()
-  vi.mocked(api.settingsGet).mockClear()
-  vi.mocked(api.settingsGet).mockImplementation(async () => ({ value: {}, revision: 1 }))
-  vi.mocked(api.settingsUpdate).mockClear()
-  vi.mocked(api.settingsUpdate).mockImplementation(async () => ({ value: {}, revision: 2 }))
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
 })
 
 describe('MdToc', () => {
@@ -238,9 +250,25 @@ async function flushAsync(): Promise<void> {
   })
 }
 
-/** The persisted writes issued since the settingsUpdate mock was cleared. */
+/** The persisted writes issued since the fetch stub was cleared: the
+ *  `highfreq.update` bodies' patches (the revision rides alongside). */
 function persistedWrites(): ReadonlyArray<Record<string, unknown>> {
-  return vi.mocked(api.settingsUpdate).mock.calls.map((call) => call[0]!)
+  return fetchMock.mock.calls
+    .filter((call) => String(call[0]).includes('highfreq.update'))
+    .map((call) => {
+      // mock.calls 的元组按 defaultFetchImpl 的单参签名推导（无第二位），
+      // 实际 fetch 调用带 RequestInit：结构断言取出，避免对元组越位取值。
+      const init = (call as unknown as [unknown, RequestInit | undefined])[1]
+      const body = JSON.parse(String(init?.body)) as { patch?: Record<string, unknown> }
+      return body.patch ?? {}
+    })
+}
+
+/** How many seed reads ('highfreq.get') the stub has seen since cleared. */
+function seedReads(): number {
+  return fetchMock.mock.calls
+    .filter((call) => String(call[0]).includes('highfreq.get'))
+    .length
 }
 
 /** Two-instance harness: each MdToc sits in its own scroll container. */
@@ -300,7 +328,7 @@ describe('MdToc pin (固定展开)', () => {
   it('pinning expands the panel immediately and persists tocPinned: true', async () => {
     const { container, root } = await mountToc(gated)
     expect(container.querySelector('[data-dsh-md-toc-panel]')).toBeNull()
-    vi.mocked(api.settingsUpdate).mockClear()
+    fetchMock.mockClear()
     await act(async () => { pinButtonIn(container).click() })
     const pin = pinButtonIn(container)
     expect(pin.dataset.pinned).toBe('true')
@@ -317,7 +345,14 @@ describe('MdToc pin (固定展开)', () => {
   })
 
   it('seeds the persisted pin once per page load: a fresh mount starts expanded', async () => {
-    vi.mocked(api.settingsGet).mockResolvedValue({ value: { tocPinned: true }, revision: 5 })
+    // The seed read rides 'highfreq.get': answer it with a pinned storage.
+    fetchMock.mockImplementation(async (url: RequestInfo | URL) => ({
+      ok: true,
+      status: 200,
+      json: async () => String(url).includes('highfreq.get')
+        ? { ok: true, value: { value: { tocPinned: true }, revision: 5 } }
+        : { ok: true, value: { value: {}, revision: 6 } },
+    }))
     const first = await mountToc(gated)
     await flushAsync()
     expect(
@@ -329,7 +364,7 @@ describe('MdToc pin (固定展开)', () => {
     const second = await mountToc(gated)
     await flushAsync()
     expect(second.container.querySelector('[data-dsh-md-toc-panel]')).not.toBeNull()
-    expect(vi.mocked(api.settingsGet), 'the seed read must happen exactly once').toHaveBeenCalledTimes(1)
+    expect(seedReads(), 'the seed read must happen exactly once').toBe(1)
     await unmount(first.root)
     await unmount(second.root)
   })
@@ -358,7 +393,7 @@ describe('MdToc pin (固定展开)', () => {
     const { container, root } = await mountToc(gated)
     await act(async () => { pinButtonIn(container).click() })
     await flushAsync()
-    vi.mocked(api.settingsUpdate).mockClear()
+    fetchMock.mockClear()
     await act(async () => { container.querySelector<HTMLButtonElement>('[data-dsh-md-toc]')!.click() })
     expect(container.querySelector('[data-dsh-md-toc-panel]'), 'the panel must collapse with the unpin').toBeNull()
     const pin = pinButtonIn(container)
@@ -376,7 +411,7 @@ describe('MdToc pin (固定展开)', () => {
     expect(containers, 'two independent previews').toHaveLength(2)
     expect(containers[0]!.querySelector('[data-dsh-md-toc-panel]')).toBeNull()
     expect(containers[1]!.querySelector('[data-dsh-md-toc-panel]')).toBeNull()
-    vi.mocked(api.settingsUpdate).mockClear()
+    fetchMock.mockClear()
     await act(async () => { pinButtonIn(containers[0]!).click() })
     for (const container of containers) {
       expect(container.querySelector('[data-dsh-md-toc-panel]'), 'the peer preview must follow the pin').not.toBeNull()

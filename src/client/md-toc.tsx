@@ -41,8 +41,7 @@ import {
   IconPinFillRegular,
   IconPinOutlineRegular,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { api } from './api.ts'
-import { createPrefsWriter, type PrefsWriter } from './prefs.ts'
+import { createHighfreqWriter, type HighfreqWriter } from './highfreq-api.ts'
 import {
   getMdTocPinned,
   seedMdTocPinPref,
@@ -108,12 +107,14 @@ export function MdToc(): ReactNode {
   const signatureRef = useRef('')
   // The project-global pin (one store shared by every mounted MdToc) and the
   // per-instance preference writer, created lazily on the first toggle — the
-  // factory rule forbids a module-level writer singleton.
+  // factory rule forbids a module-level writer singleton. The writer rides
+  // the high-frequency storage channel (src/highfreq-store.ts): a pin toggle
+  // must not rewrite the profile patch through the settings seam.
   // The store is a plain boolean snapshot and the persisted-preference seed
   // only runs in the client layout effect below, so server rendering reads
   // the same getter (always-false default) — pass it as getServerSnapshot.
   const pinned = useSyncExternalStore(subscribeMdTocPin, getMdTocPinned, getMdTocPinned)
-  const writerRef = useRef<PrefsWriter | null>(null)
+  const writerRef = useRef<HighfreqWriter | null>(null)
 
   useLayoutEffect(() => {
     // One settings.get per page load seeds the store from the persisted
@@ -146,10 +147,11 @@ export function MdToc(): ReactNode {
   useLayoutEffect(() => () => { writerRef.current?.dispose() }, [])
 
   /** Update the global pin store (every md preview re-renders) and persist
-   *  the preference in the background; the writer never throws. */
+   *  the preference through the high-frequency channel in the background;
+   *  the writer never throws. */
   const applyPin = (next: boolean): void => {
     setMdTocPinned(next)
-    if (writerRef.current === null) writerRef.current = createPrefsWriter(api)
+    if (writerRef.current === null) writerRef.current = createHighfreqWriter()
     void writerRef.current({ tocPinned: next })
   }
 

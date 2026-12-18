@@ -127,11 +127,22 @@ export const PrefsSchema: z<SidebarPrefs> = z.object({
   // The markdown preview's outline pinned-open switch (the pin button beside
   // the outline button, not a settings row). OFF = the popover stays
   // click-open; ON keeps it expanded on every md preview across sessions.
+  // KEPT DECLARED though its persisted VALUE moved to the plugin's own
+  // high-frequency storage (src/highfreq-store.ts): the seam refuses
+  // undeclared fields, so undeclaring would strand the stored old value and
+  // make the one-time migration's `settings.mutate` unset illegal (the unset
+  // path must be volatile-declared). The one-time migration deletes the keys
+  // from the stored document; from then on the schema default answers here
+  // and the client overlays the high-frequency values.
   tocPinned: z.boolean().default(false),
   // The right-sidebar width/open behaviour (feature pair: open ratio +
   // new-session auto-open). The ratio range mirrors the client clamp
   // (prefs-shared.ts); the settings service enforces it on write, the client
   // re-clamps on read (a hand-edited document must not poison the layout).
+  // `rightbarOpenRatio` itself is also KEPT DECLARED for the migration (see
+  // the tocPinned note above): its writes ride the high-frequency storage
+  // now — the drag write-back (800ms debounce) is the sidebar's
+  // highest-frequency write and must not rewrite the profile patch.
   rightbarOpenOnNewSession: z.boolean().default(true),
   rightbarOpenRatio: z.number().min(RIGHTBAR_RATIO_MIN).max(RIGHTBAR_RATIO_MAX).default(0.35),
   // Per-feature enable switches are OPEN maps (any tab/viewer id, built-in or

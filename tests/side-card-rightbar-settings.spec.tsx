@@ -26,11 +26,24 @@ vi.mock('../src/client/api.ts', () => ({
   },
 }))
 
+// 高频通道（宽度占比行的持久化，src/highfreq-store.ts）：只桩掉 wire 调用，
+// 覆盖逻辑用真实现（importOriginal 展开）。版本号与 settings 面同取 7/8，
+// 断言形状与迁移前一致。
+vi.mock('../src/client/highfreq-api.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/client/highfreq-api.ts')>()
+  return {
+    ...actual,
+    highfreqGet: vi.fn(async () => ({ value: {}, revision: 7 })),
+    highfreqUpdate: vi.fn(async (patch: Record<string, unknown>) => ({ value: patch, revision: 8 })),
+  }
+})
+
 beforeAll(() => {
   Object.defineProperty(navigator, 'language', { value: 'en-US', configurable: true })
 })
 
 import { api } from '../src/client/api.ts'
+import { highfreqGet, highfreqUpdate } from '../src/client/highfreq-api.ts'
 
 function mount(store?: SidebarStore): { store: SidebarStore; service: BetterSidebarService; unmount: () => void } {
   const theStore = store ?? createSidebarStore()
@@ -85,6 +98,10 @@ beforeEach(() => {
   vi.mocked(api.settingsGet).mockClear()
   vi.mocked(api.settingsUpdate).mockClear()
   vi.mocked(api.settingsUpdate).mockImplementation(async (patch: Record<string, unknown>) => ({ value: patch, revision: 8 }))
+  vi.mocked(highfreqGet).mockClear()
+  vi.mocked(highfreqGet).mockImplementation(async () => ({ value: {}, revision: 7 }))
+  vi.mocked(highfreqUpdate).mockClear()
+  vi.mocked(highfreqUpdate).mockImplementation(async (patch) => ({ value: patch, revision: 8 }))
 })
 
 afterEach(() => {
@@ -114,7 +131,7 @@ describe('SideCardSection 新增的两行（宽度占比 + 新会话自动打开
       act(() => { typeInto(input, '50') })
       act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
       await act(async () => { await vi.waitFor(() => {
-        expect(vi.mocked(api.settingsUpdate)).toHaveBeenCalledWith({ rightbarOpenRatio: 0.5 }, 7)
+        expect(vi.mocked(highfreqUpdate)).toHaveBeenCalledWith({ rightbarOpenRatio: 0.5 }, 7)
       }) })
       await settle()
       expect(input.value).toBe('50')
@@ -132,10 +149,30 @@ describe('SideCardSection 新增的两行（宽度占比 + 新会话自动打开
       act(() => { typeInto(input, '90') })
       act(() => { input.blur() })
       await act(async () => { await vi.waitFor(() => {
-        expect(vi.mocked(api.settingsUpdate)).toHaveBeenCalledWith({ rightbarOpenRatio: 0.7 }, 7)
+        expect(vi.mocked(highfreqUpdate)).toHaveBeenCalledWith({ rightbarOpenRatio: 0.7 }, 7)
       }) })
       await settle()
       expect(input.value).toBe('70')
+    } finally {
+      unmount()
+    }
+  })
+
+  it('写入失败回滚：高频 update 抛错时宽度行回到乐观前状态并显示错误', async () => {
+    vi.mocked(highfreqUpdate).mockImplementation(async () => {
+      throw Object.assign(new Error('stale'), { code: 'highfreq-conflict' })
+    })
+    const { unmount } = mount()
+    try {
+      await settle()
+      const input = dragNumber()
+      act(() => { input.focus() })
+      act(() => { typeInto(input, '50') })
+      act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })) })
+      await settle()
+      expect(document.querySelector('[role="alert"]')).not.toBeNull()
+      // 失败回滚：输入框回到乐观前的 35。
+      expect(input.value).toBe('35')
     } finally {
       unmount()
     }
@@ -152,7 +189,7 @@ describe('SideCardSection 新增的两行（宽度占比 + 新会话自动打开
       expect(dragNumber().value).toBe('39')
       act(() => { pointer(box, 'pointerup', 112) })
       await act(async () => { await vi.waitFor(() => {
-        expect(vi.mocked(api.settingsUpdate)).toHaveBeenCalledWith({ rightbarOpenRatio: 0.39 }, 7)
+        expect(vi.mocked(highfreqUpdate)).toHaveBeenCalledWith({ rightbarOpenRatio: 0.39 }, 7)
       }) })
     } finally {
       unmount()

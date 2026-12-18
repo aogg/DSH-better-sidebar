@@ -61,6 +61,13 @@ import { PROJECT_SETTINGS_KEY, RIGHTBAR_RATIO_MAX, RIGHTBAR_RATIO_MIN } from '..
 import { api } from './api.ts'
 import { parsePrefs } from './prefs.ts'
 import {
+  highfreqGet,
+  highfreqUpdate,
+  overlayHighfreqPrefs,
+  overlayHighfreqValues,
+  type HighfreqPatch,
+} from './highfreq-api.ts'
+import {
   FEEDS_SETTINGS_BLOB_ID,
   RELEASE_DELAY_DEFAULT_SEC,
   RELEASE_DELAY_KEY,
@@ -93,9 +100,14 @@ export interface SideCardSectionInjected {
  *  reads the runtime share (only `store` + `service` are destructured). */
 export type SideCardSectionProps = Partial<PropsRuntime<'settings.section'>> & SideCardSectionInjected
 
-/** Map one wire failure to the inline message (the conflict gets friendly copy). */
+/** Map one wire failure to the inline message (the conflict gets friendly copy).
+ *  The high-frequency channel's 'highfreq-conflict' shares the conflict copy:
+ *  same CAS semantics as the settings seam, just a different storage. */
 function messageOf(error: unknown): string {
-  if (error instanceof Error && 'code' in error && (error as { code?: unknown }).code === 'settings-conflict') {
+  const code = error instanceof Error && 'code' in error
+    ? (error as { code?: unknown }).code
+    : undefined
+  if (code === 'settings-conflict' || code === 'highfreq-conflict') {
     return `${t('settingsSaveFailed')} ${t('settingsConflict')}`
   }
   return `${t('settingsSaveFailed')} ${error instanceof Error ? error.message : String(error)}`
@@ -977,6 +989,11 @@ export function SideCardSection({ store, service }: SideCardSectionProps) {
   // The settings document revision (guards concurrent writes). A ref: commits
   // read the freshest value at execution time, no re-render needed.
   const revisionRef = useRef<number | undefined>(undefined)
+  // The high-frequency storage's own revision + commit queue (the width-ratio
+  // row's channel since the settings-seam migration, src/highfreq-store.ts):
+  // same bookkeeping shape as the settings commits above, separate storage.
+  const highfreqRevisionRef = useRef<number | undefined>(undefined)
+  const highfreqInFlightRef = useRef<Promise<unknown>>(Promise.resolve())
   // Whether the user already wrote since mount: the mount read must not
   // clobber a newer optimistic edit (the window is milliseconds, but a slow
   // route must never silently revert a just-made change).
@@ -986,15 +1003,27 @@ export function SideCardSection({ store, service }: SideCardSectionProps) {
   const inFlightRef = useRef<Promise<unknown>>(Promise.resolve())
 
   // Sync the persisted document once on mount: the revision and the current
-  // values (another tab may have changed them since the store hydrated).
+  // values (another tab may have changed them since the store hydrated). The
+  // migrated high-frequency fields ride the overlay (the settings document no
+  // longer carries them; the process-wide cache is primed by the boot read).
   useEffect(() => {
     let cancelled = false
     void api.settingsGet().then((view) => {
       if (cancelled) return
       revisionRef.current = view.revision
       if (dirtyRef.current) return
-      setPrefs(parsePrefs(view.value))
+      setPrefs(overlayHighfreqPrefs(parsePrefs(view.value)))
     }).catch(() => { /* the store's defaults stay authoritative */ })
+    // The high-frequency storage's revision + values for THIS page: read once,
+    // overlay onto the current state. A failure (旧宿主 / route rejected) keeps
+    // the store/boot values — the row still renders and writes; only the
+    // revision cache stays cold and the first commit re-reads it.
+    void highfreqGet().then((view) => {
+      if (cancelled) return
+      highfreqRevisionRef.current = view.revision
+      if (dirtyRef.current) return
+      setPrefs(current => overlayHighfreqValues(current, view.value))
+    }).catch(() => { /* the store's high-frequency values stay authoritative */ })
     return () => { cancelled = true }
   }, [])
 
@@ -1006,7 +1035,9 @@ export function SideCardSection({ store, service }: SideCardSectionProps) {
         { ...patch },
         revisionRef.current,
       )
-      const next = parsePrefs(view.value)
+      // 采纳点覆盖：迁移后 settings 文档不带 rightbarOpenRatio/tocPinned，用
+      // 高频现值盖回（否则一次无关字段的保存会把两个字段冲回默认值）。
+      const next = overlayHighfreqPrefs(parsePrefs(view.value))
       revisionRef.current = view.revision
       store.setPrefs(next)
       return next
@@ -1018,6 +1049,42 @@ export function SideCardSection({ store, service }: SideCardSectionProps) {
       (caught) => {
         setError(messageOf(caught))
         return { ok: false, prefs }
+      },
+    )
+  }
+
+  /**
+   * Persist one high-frequency patch (the width-ratio row's channel since the
+   * settings-seam migration, src/highfreq-store.ts): serialized, CAS-guarded.
+   * The mirror of {@link commit} on the other storage — a failure (conflict
+   * included) surfaces the inline error and the optimistic value reverts; the
+   * background width writer owns the retry-once policy, this row stays manual.
+   * The response carries only the two migrated fields, so adoption merges them
+   * into the CURRENT prefs (never a whole-document parse).
+   * @returns whether the storage took the patch.
+   */
+  const commitHighfreq = (patch: HighfreqPatch): Promise<boolean> => {
+    dirtyRef.current = true
+    const run = highfreqInFlightRef.current.then(async () => {
+      // 首写（或上一写失败作废缓存后）先读版本号——只在需要时多一次往返。
+      if (highfreqRevisionRef.current === undefined) {
+        highfreqRevisionRef.current = (await highfreqGet()).revision
+      }
+      const view = await highfreqUpdate({ ...patch }, highfreqRevisionRef.current)
+      highfreqRevisionRef.current = view.revision
+      const merged = overlayHighfreqValues(optimisticRef.current, view.value)
+      store.setPrefs(merged)
+      return merged
+    })
+    // A failed commit must not poison the queue: later writes still run.
+    highfreqInFlightRef.current = run.then(() => undefined, () => undefined)
+    return run.then(
+      () => true,
+      (caught: unknown) => {
+        // 版本缓存作废：下一次提交从新版本号读起。
+        highfreqRevisionRef.current = undefined
+        setError(messageOf(caught))
+        return false
       },
     )
   }
@@ -1035,6 +1102,26 @@ export function SideCardSection({ store, service }: SideCardSectionProps) {
     setPrefs(next)
     setError(null)
     void commit(patch).then(outcome => applyOutcome(previous, outcome))
+  }
+
+  /**
+   * Optimistically apply one HIGH-FREQUENCY pref patch (the width-ratio row's
+   * channel, src/highfreq-store.ts), then commit; a failed commit reverts like
+   * {@link applyPref}. The runtime store is updated immediately (the width
+   * sync and the settings rows read the same snapshot).
+   */
+  const applyHighfreqPref = (patch: HighfreqPatch): void => {
+    const previous = optimisticRef.current
+    const next = { ...previous, ...patch } as SidebarPrefs
+    optimisticRef.current = next
+    setPrefs(next)
+    setError(null)
+    void commitHighfreq(patch).then(ok => {
+      if (!ok) {
+        optimisticRef.current = previous
+        setPrefs(previous)
+      }
+    })
   }
 
   /** Flip one per-tab enable switch (merge into the tabsEnabled map). */
@@ -1299,7 +1386,10 @@ export function SideCardSection({ store, service }: SideCardSectionProps) {
               value={Math.round(prefs.rightbarOpenRatio * 100)}
               min={Math.round(RIGHTBAR_RATIO_MIN * 100)}
               max={Math.round(RIGHTBAR_RATIO_MAX * 100)}
-              onCommit={percent => { applyPref({ rightbarOpenRatio: Math.round(percent * 10) / 1000 }) }}
+              // 宽度占比走高频独立存储（src/highfreq-store.ts）：这是全侧栏
+              // 最高频的写入，不能经 settings 缝（每次保存重写 cordis.patch.yml
+              // 并触发插件全量重载）。乐观更新 + 失败回滚与其它行同一姿态。
+              onCommit={percent => { applyHighfreqPref({ rightbarOpenRatio: Math.round(percent * 10) / 1000 }) }}
             />
           </span>
         </div>

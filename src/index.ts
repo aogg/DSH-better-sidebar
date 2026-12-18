@@ -112,6 +112,11 @@ import { extractExecCommandRows } from './command-history-extract.ts'
 // apply 抛错后强置 epoch=INACTIVE 且不回队 reload，fiber 永久停车，路由随
 // 卸载注销成 404）。
 import { safeAttach, safeEffect, safeInject, serviceReadyRegister, withTolerantEvents } from './boot-context.ts'
+// 高频偏好独立存储挂接行（方案一）的处理器来源（rightbarOpenRatio/tocPinned
+// 落 ~/.dsh/storages 独立 JSON，不再经 settings 缝——每次保存都会重写
+// cordis.patch.yml 并触发插件加载器全量重载）。此文件含他人未提交改动，
+// 除本 import 与下方 handler 表两行外勿动周边。
+import { highfreqGet, highfreqUpdate } from './highfreq-store.ts'
 
 export { Config }
 export type { SidebarConfig, ResolvedSidebarConfig }
@@ -1714,6 +1719,11 @@ function buildApi(
         throw new SidebarError('settings-rejected', error instanceof Error ? error.message : String(error), 400)
       }
     },
+    // 高频偏好独立存储挂接行（方案一）：rightbarOpenRatio/tocPinned 读写走
+    // ~/.dsh/storages 独立 JSON（src/highfreq-store.ts），保存不再触发
+    // cordis.patch.yml 重写 + 插件全量重载；此文件含他人未提交改动，勿动周边。
+    'highfreq.get': (payload) => highfreqGet(ctx, getSettings, payload),
+    'highfreq.update': (payload) => highfreqUpdate(ctx, getSettings, payload),
     // External open for the file tree's "open with" menu: reveal a path in
     // the OS file manager, or hand a custom-scheme URL (vscode://,
     // cursor://, zed://, custom editors) to its registered handler. The

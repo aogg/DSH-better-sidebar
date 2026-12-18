@@ -30,7 +30,8 @@ import { registerSshWorkspaceSupport } from './ssh-workspace/index.ts'
 import { createNativeSurface } from './native/surface.ts'
 import { isTargetAvailable, openInterceptedLink, registerLinkInterception, shouldTakeOverLink } from './link-intercept.ts'
 import { registerImeGuard } from './ime-guard.ts'
-import { createPrefsWriter, loadBootDecision } from './prefs.ts'
+import { loadBootDecision } from './prefs.ts'
+import { createHighfreqWriter } from './highfreq-api.ts'
 import { createRightbarWidthSync } from './sidebar/rightbar-width.ts'
 import { registerTransferToast } from './TransferToast.tsx'
 import { attachFeedRelease } from './feed-release.ts'
@@ -333,11 +334,17 @@ export function apply(ctx: Context): void {
   )
   // The right sidebar's open-width ratio: applies the configured width once per
   // host expansion (a hidden → tracked transition) and writes the dragged width
-  // back (debounced) through the shared prefs writer. Every probe failure is a
-  // silent degrade (see rightbar-width.ts).
+  // back (debounced) through the HIGH-FREQUENCY writer (src/highfreq-store.ts):
+  // this is the highest-frequency write of the whole sidebar and must not touch
+  // the settings seam (a settings save rewrites the profile patch and reloads
+  // every plugin). Successful writes merge the fresh values into the store so
+  // the settings page and the width sync stay in lockstep. Every probe failure
+  // is a silent degrade (see rightbar-width.ts).
   safeEffect(ctx, 'dsh-better-sidebar: rightbar open width sync',
     () => {
-      const writer = createPrefsWriter(api, next => { sidebarStore.setPrefs(next) })
+      const writer = createHighfreqWriter(values => {
+        sidebarStore.setPrefs({ ...sidebarStore.getPrefs(), ...values })
+      })
       const sync = createRightbarWidthSync({
         ctx,
         getRatio: () => sidebarStore.getPrefs().rightbarOpenRatio,

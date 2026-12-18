@@ -30,6 +30,9 @@ export type SidebarErrorCode =
   | 'subagents-unavailable'
   | 'settings-rejected'
   | 'settings-conflict'
+  // 高频偏好独立存储的 CAS 冲突（src/highfreq-store.ts 的 'highfreq.update'），
+  // 语义与 settings-conflict 同形：调用方重读重试。
+  | 'highfreq-conflict'
   | 'history-error'
   | 'internal'
 
