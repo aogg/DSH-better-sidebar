@@ -29,6 +29,7 @@ import { t } from './locales.ts'
 import { isDarkScheme, subscribeColorScheme } from './theme.ts'
 import {
   CMD_RUN_INJECTED_FIELD,
+  CMD_RUN_SOURCE_KEY_FIELD,
   CMD_RUN_TITLE_FIELD,
   cmdRunCommandlineOf,
   cmdRunContentId,
@@ -37,9 +38,13 @@ import {
   cmdRunInteractionOf,
   cmdRunRunOf,
   nextCmdRunMeta,
+  workdirFromCommandline,
 } from './commands-open.ts'
 import { detectWaitInput } from '../command-interaction.ts'
 import { webTerminals, type HostTerminalEnvironment, type HostTerminalView, type HostTerminalViewState } from './terminal-client.ts'
+import { useTerminalHoldRecovery } from './terminal-hold-recovery.ts'
+import { reportExecLogAppend, reportExecLogUpdate } from './exec-log-store.ts'
+import type { ExecLogRow } from '../exec-log.ts'
 import { attachPasteTakeover, bindSurfaceTheme } from './terminal-surface.ts'
 import { TerminalCommandRecorder } from './terminal-history.ts'
 import terminalCss from './terminal.module.css'
@@ -51,6 +56,25 @@ export interface CmdRunProps {
   scope: SessionScope
   tab: SidebarTab
   visible: boolean
+}
+
+/** tab.meta 里 sourceKey → 执行日志的来源标注（commands-open.ts 的命名空间约定）。 */
+function execLogSourceOf(tab: { meta?: unknown }): ExecLogRow['source'] {
+  const value = (tab.meta as Record<string, unknown> | null)?.[CMD_RUN_SOURCE_KEY_FIELD]
+  const sourceKey = typeof value === 'string' ? value : ''
+  if (sourceKey.startsWith('script:')) return 'script'
+  if (sourceKey.startsWith('history:')) return 'rerun'
+  return 'command'
+}
+
+/** 用户执行日志的上报簿记（按 instance#run 一次执行一份）。 */
+interface ExecLogBook {
+  /** append 响应铸的行 id（undefined = 上报失败/未回，终态没有定位键）。 */
+  rowId: string | undefined
+  /** 已上报的终态（stopped / ended 二选一先到先得，后到的不再覆盖）。 */
+  reported: 'stopped' | 'ended' | undefined
+  /** 输出采集（CmdRunScreen 的帧管道逐帧填充；终态上报时随行带走）。 */
+  output: { text: string; totalChars: number }
 }
 
 export function CmdRunView({ ctx, scope, tab, visible }: CmdRunProps): ReactNode {
@@ -74,6 +98,10 @@ export function CmdRunView({ ctx, scope, tab, visible }: CmdRunProps): ReactNode
   )
   const scheme = useSyncExternalStore(subscribeColorScheme, isDarkScheme)
   const [copied, setCopied] = useState(false)
+  // 0.3 窗口 hold 释放竞态的自恢复（根因与边界见 terminal-hold-recovery.ts）：
+  // 不修这一层，任何一次侧边栏布局提交都可能把刚铸的执行 tab 打成
+  // 'failed'——命令行永远注入不进去，即「配置了无法执行」的现场。
+  useTerminalHoldRecovery(model, state)
 
   // DOM 生命周期 only——detach 不关进程；关进程只发生在关 tab（onClose）与
   // 「重新运行」的显式 close。
@@ -90,6 +118,46 @@ export function CmdRunView({ ctx, scope, tab, visible }: CmdRunProps): ReactNode
     }
   }, [ctx, tab.id, sessionId])
 
+  // ── 用户执行日志（commands.execLog）──本 tab 一次执行的上报簿记。
+  const execLog = useRef<ExecLogBook>({ rowId: undefined, reported: undefined, output: { text: '', totalChars: 0 } })
+  // 世代（instance#run）变化 = 新的一次执行：簿记**就地**清零（不换对象——
+  // output 对象已作为 prop 交给 CmdRunScreen 的帧管道，换对象会让清零后到达
+  // 的早期帧写进旧账，直到下一次状态渲染才切回来）。
+  useEffect(() => {
+    execLog.current.rowId = undefined
+    execLog.current.reported = undefined
+    execLog.current.output.text = ''
+    execLog.current.output.totalChars = 0
+  }, [instance, run])
+  // state 的镜像：append 的响应（异步）落地时要能读到「当下」的终端状态——
+  // echo 这类快命令可能在 append 回来之前就已经退出。
+  const latestState = useRef(state)
+  latestState.current = state
+
+  /**
+   * 终态上报（ended / stopped 先到先得，后到的不再覆盖）。0 或未知退出码=ok、
+   * >0=fail，与 agent 执行历史的判定同一约定；输出尾随行带走（采集缺席时
+   * 不动该字段，视图给「输出请进执行 tab 查看」占位）。
+   */
+  const reportFinal = useCallback((mode: 'ended' | 'stopped', info: HostTerminalViewState['info']): void => {
+    const book = execLog.current
+    if (book.rowId === undefined || book.reported !== undefined) return
+    book.reported = mode
+    const tail = book.output
+    reportExecLogUpdate(book.rowId, {
+      ...(mode === 'stopped'
+        ? { status: 'stopped' as const }
+        : {
+          status: (info?.state === 'failed' || (info?.exitCode !== null && info?.exitCode !== undefined && info.exitCode > 0)
+            ? 'fail'
+            : 'ok') as ExecLogRow['status'],
+          ...(info?.state === 'exited' && info.exitCode !== null ? { exitCode: info.exitCode } : {}),
+        }),
+      finishedAt: Date.now(),
+      ...(tail.totalChars > 0 ? { outputTail: tail.text, truncated: tail.totalChars > tail.text.length } : {}),
+    })
+  }, [])
+
   // 命令行注入：首次 writable 且 meta 尚未标记已注入。标记持久（写回 meta），
   // reload 重挂同一进程不重发；「重新运行」重置标记后走同一通路。
   useEffect(() => {
@@ -97,7 +165,29 @@ export function CmdRunView({ ctx, scope, tab, visible }: CmdRunProps): ReactNode
     if (cmdRunInjectedOf(tab)) return
     model.write(`${commandline}\r`)
     patchMeta({ ...(tab.meta as Record<string, unknown>), [CMD_RUN_INJECTED_FIELD]: true })
-  }, [model, commandline, state?.writable, tab, patchMeta])
+    // 执行日志 append（running）：上报失败静默降级（exec-log-store 负责），
+    // 不阻塞、不重试——日志是旁路，注入主流程到此已经完成。响应落地时若
+    // 进程已经退出（快命令），立即补终态。
+    void reportExecLogAppend({
+      sessionId,
+      source: execLogSourceOf(tab),
+      name: title,
+      commandline,
+      workdir: workdirFromCommandline(commandline),
+    }).then((rowId) => {
+      execLog.current.rowId = rowId
+      const info = latestState.current?.info
+      if (info?.state === 'exited' || info?.state === 'failed') reportFinal('ended', info)
+    })
+  }, [model, commandline, state?.writable, tab, patchMeta, sessionId, title, reportFinal])
+
+  // 终态上报：宿主报 exited/failed 即落格（append 尚未回时 reportFinal 在
+  // rowId 缺席下自守，等 append 的 then 补报）。
+  useEffect(() => {
+    const info = state?.info
+    if (info?.state !== 'exited' && info?.state !== 'failed') return
+    reportFinal('ended', info)
+  }, [state, reportFinal])
 
   /** 重新运行：关旧进程 → bump 世代 + 重置注入标记（命令行沿用 meta，不重弹窗）。 */
   const rerun = useCallback(() => {
@@ -114,7 +204,10 @@ export function CmdRunView({ ctx, scope, tab, visible }: CmdRunProps): ReactNode
   /** 停止：Ctrl+C（`\x03`）——交互脚本与前台进程都认。 */
   const stop = useCallback(() => {
     model?.write('\x03')
-  }, [model])
+    // 执行日志：用户主动停止先落 stopped；之后宿主的 exited 帧（exit 130 等）
+    // 不再覆盖（先到先得）。
+    reportFinal('stopped', latestState.current?.info)
+  }, [model, reportFinal])
 
   /** 关闭 tab：走 service.closeTab，descriptor 的 onClose 关宿主终端进程。 */
   const closeTab = useCallback(() => {
@@ -173,7 +266,15 @@ export function CmdRunView({ ctx, scope, tab, visible }: CmdRunProps): ReactNode
         </div>
       )}
       {state.info !== undefined && (
-        <CmdRunScreen model={model} state={state} visible={visible} scheme={scheme} label={title} sessionId={sessionId} />
+        <CmdRunScreen
+          model={model}
+          state={state}
+          visible={visible}
+          scheme={scheme}
+          label={title}
+          sessionId={sessionId}
+          output={execLog.current.output}
+        />
       )}
       <CmdRunQuickInput model={model} running={running} label={title} />
       {state.error !== undefined && state.issue === undefined && (
@@ -199,16 +300,20 @@ interface CmdRunScreenProps {
   label: string
   /** 会话 id：命令历史日志按会话共享（与终端 tab 同一份）。 */
   sessionId: string
+  /**
+   * 输出采集（用户执行日志的 outputTail 来源）：本视图看到的累计字符数与
+   * 滚动的屏幕尾部（≤2000 字符）。可变对象由 CmdRunView 持有（一次执行的
+   * 簿记），帧管道逐帧就地填充——不触发渲染。
+   */
+  output: { text: string; totalChars: number }
 }
 
 /** xterm 屏幕（frame→xterm→acknowledge、fit），并维护「屏幕尾部」文本给等待输入启发。 */
-function CmdRunScreen({ model, state, visible, scheme, label, sessionId }: CmdRunScreenProps): ReactNode {
+function CmdRunScreen({ model, state, visible, scheme, label, sessionId, output }: CmdRunScreenProps): ReactNode {
   const element = useRef<HTMLDivElement | null>(null)
   const emulator = useRef<Terminal | undefined>(undefined)
   const fit = useRef<FitAddon | undefined>(undefined)
   const lastRevision = useRef(0)
-  // 屏幕尾部：snapshot 换整屏，output 追加；运行时启发只看这 ~2000 字符。
-  const screenTail = useRef('')
   const lastOutputAt = useRef(Date.now())
   const [waiting, setWaiting] = useState(false)
   const commandRecorderRef = useRef<TerminalCommandRecorder | undefined>(undefined)
@@ -293,16 +398,20 @@ function CmdRunScreen({ model, state, visible, scheme, label, sessionId }: CmdRu
     if (render.frame.type === 'snapshot') {
       xterm.reset()
       xterm.resize(render.frame.info.cols, render.frame.info.rows)
-      screenTail.current = render.frame.screen.slice(-2000)
+      // 屏幕尾部（等待输入启发 + 用户执行日志的 outputTail 采集）：snapshot
+      // 换整屏（本视图看到的总量 = 这屏），output 追加（累计计数）。
+      output.text = render.frame.screen.slice(-2000)
+      output.totalChars = render.frame.screen.length
     } else {
-      screenTail.current = `${screenTail.current}${render.frame.data}`.slice(-2000)
+      output.text = `${output.text}${render.frame.data}`.slice(-2000)
+      output.totalChars += render.frame.data.length
     }
     lastOutputAt.current = Date.now()
     setWaiting(false)
     xterm.write(render.frame.type === 'snapshot' ? render.frame.screen : render.frame.data, () => {
       model.acknowledge(render.revision)
     })
-  }, [state.render, model])
+  }, [state.render, model, output])
 
   const { writable, environment, info } = state
   useLayoutEffect(() => {
@@ -314,17 +423,18 @@ function CmdRunScreen({ model, state, visible, scheme, label, sessionId }: CmdRu
   }, [visible, writable, environment, info, model])
 
   // 「等待输入」启发：running 且 ≥1.5s 无新输出且屏幕尾部命中提示符正则。
-  // 轮询 1s（帧回调里已即时清旗，轮询只负责点亮）。
+  // 轮询 1s（帧回调里已即时清旗，轮询只负责点亮）。output 是稳定的簿记
+  // 对象（同一引用被帧管道就地改写），进 deps 只为满足 exhaustive-deps。
   useEffect(() => {
     const timer = setInterval(() => {
       const live = current.current
       const still = live.state.info?.state === 'running'
       const quiet = Date.now() - lastOutputAt.current >= 1500
-      const hit = still && quiet && detectWaitInput(screenTail.current)
+      const hit = still && quiet && detectWaitInput(output.text)
       setWaiting(hit)
     }, 1000)
     return () => { clearInterval(timer) }
-  }, [])
+  }, [output])
 
   // 等待输入点亮时把焦点交给 xterm（键入直接进进程）。
   useEffect(() => {

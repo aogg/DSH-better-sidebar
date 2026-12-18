@@ -29,6 +29,7 @@ import type {
 import type { WorkflowRunView } from '../workflow-runs.ts'
 import type { HistorySendRecord } from '../prompt-history-extract.ts'
 import type { ExecCommandRow } from '../command-history-extract.ts'
+import type { ExecLogRow } from '../exec-log.ts'
 import type { HistoryAnnotationOpInput, HistoryAnnotations } from '../prompt-history-store.ts'
 import type {
   ContentSearchMatchOptions,
@@ -918,6 +919,19 @@ export const api = {
    */
   commandsExecHistory: (sessionId: string) =>
     call<{ rows: ExecCommandRow[]; truncated: boolean }>('commands.execHistory', { sessionId }),
+  /**
+   * 「用户执行日志」：命令页手动触发的 cmd-run 执行记录（op 分派：append /
+   * update / list / clear）。append 回整行（含服务端铸造的 id，后续 update 的
+   * 定位键）；list 回该 sessionId 的行（新→旧）。服务端持久化在插件 settings
+   * 文档的 `pluginSettings['__cmdExecLog']` blob（src/exec-log.ts）。调用方
+   * （上报路径）自行静默降级——路由失败只影响日志，不影响执行主流程。
+   */
+  commandsExecLog: (payload:
+    | { op: 'append'; sessionId: string; source: ExecLogRow['source']; name: string; commandline: string; workdir?: string; outputTail?: string; truncated?: boolean }
+    | { op: 'update'; id: string; status?: ExecLogRow['status']; exitCode?: number | null; finishedAt?: number | null; outputTail?: string | null; truncated?: boolean | null }
+    | { op: 'list'; sessionId: string }
+    | { op: 'clear'; sessionId: string }) =>
+    call<ExecLogRow | { rows: ExecLogRow[]; capped: boolean }>('commands.execLog', payload),
 }
 
 /** Absolute URL of the media route for one path (images only). */

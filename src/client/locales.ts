@@ -938,6 +938,31 @@ export const zh = {
   commandsModalTitle: '运行前填写变量',
   commandsModalBuiltins: '自动替换的内置变量（点击复制）',
   commandsRunUnavailable: '宿主未提供终端能力，无法运行',
+  // 运行能力门控的分类原因（commands-run-gate.ts；按钮 title 与页内提示行共用）。
+  // commandsRunUnavailableTerminals = 宿主终端服务缺席，无法运行命令
+  // commandsRunUnavailableTabDisabled = 执行页(cmd-run)类型已在侧边卡设置中停用
+  commandsRunUnavailableTerminals: '宿主终端服务缺席，无法运行命令',
+  commandsRunUnavailableTabDisabled: '「执行页」类型已在侧边卡设置中停用，无法运行命令',
+  // 「用户执行日志」（commands.execLog 路由 + exec-log-store）：命令页手动触发
+  // 的 cmd-run 执行记录，并入执行历史 tab 的用户执行分区。
+  // commandsExecLogSourceAll = 全部来源（来源筛选的第三档）
+  // commandsExecLogSourceAgent = Agent 调用（来源筛选：会话日志的命令类工具调用）
+  // commandsExecLogSourceUser = 用户执行（来源筛选：命令页手动触发的执行）
+  // commandsExecLogEmpty = 本会话暂无用户执行记录（用户分区的空态）
+  // commandsExecLogStatusStopped = 已停止（用户主动点「停止」结束的行）
+  // commandsExecLogClear = 清空用户日志（两段式确认的第一击）
+  // commandsExecLogClearConfirm = 再点一次确认清空本会话的用户执行日志
+  // commandsExecLogOutputPlaceholder = 输出未采集到时展开详情的占位提示
+  // commandsExecLogLoadFailed = 用户执行日志拉取失败的行内提示
+  commandsExecLogSourceAll: '全部来源',
+  commandsExecLogSourceAgent: 'Agent 调用',
+  commandsExecLogSourceUser: '用户执行',
+  commandsExecLogEmpty: '本会话暂无用户执行记录：在命令页点「运行」的执行会显示在这里',
+  commandsExecLogStatusStopped: '已停止',
+  commandsExecLogClear: '清空用户日志',
+  commandsExecLogClearConfirm: '确认清空本会话的用户执行日志？',
+  commandsExecLogOutputPlaceholder: '未采集到输出；执行过程请进执行 tab 查看',
+  commandsExecLogLoadFailed: '用户执行日志加载失败',
   // 「执行历史」tab（CommandHistoryView）：本会话命令类工具调用的收集列表。
   commandsHistoryTab: '执行历史',
   commandsHistoryEmpty: '本会话还没有命令执行记录',
@@ -1931,6 +1956,22 @@ export const en: Record<keyof typeof zh, string> = {
   commandsModalTitle: 'Fill in variables before running',
   commandsModalBuiltins: 'Built-ins replaced automatically (click to copy)',
   commandsRunUnavailable: 'Host terminal service unavailable; cannot run',
+  // Categorized run-gate reasons (commands-run-gate.ts; shared by button titles
+  // and the inline hint row).
+  commandsRunUnavailableTerminals: 'Host terminal service unavailable; cannot run commands',
+  commandsRunUnavailableTabDisabled: 'The exec-page (cmd-run) tab type is disabled in the Side card settings; cannot run commands',
+  // User execution log (commands.execLog route + exec-log-store): cmd-run
+  // executions the user triggered from the commands page, shown in the
+  // execution-history tab's user partition.
+  commandsExecLogSourceAll: 'All sources',
+  commandsExecLogSourceAgent: 'Agent calls',
+  commandsExecLogSourceUser: 'My runs',
+  commandsExecLogEmpty: 'No runs of yours in this session yet; runs started from the commands page show up here',
+  commandsExecLogStatusStopped: 'Stopped',
+  commandsExecLogClear: 'Clear my run log',
+  commandsExecLogClearConfirm: 'Clear this session\'s user run log?',
+  commandsExecLogOutputPlaceholder: 'No output captured; watch the run in its exec tab',
+  commandsExecLogLoadFailed: 'Failed to load the user run log',
   // The 「执行历史」tab (CommandHistoryView) — key-set-equal to zh.
   commandsHistoryTab: 'Executions',
   commandsHistoryEmpty: 'No command executions in this session yet',

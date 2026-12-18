@@ -72,7 +72,7 @@ import type { SidebarStore } from './state.ts'
 import { updatePluginSettings, updateProjectSettings } from './plugin-settings.ts'
 import { t } from './locales.ts'
 import { openSidebarFile } from './sidebar-file.ts'
-import { webTerminals } from './terminal-client.ts'
+import { commandsRunGateOf, commandsRunGateTextKey } from './commands-run-gate.ts'
 import {
   buildCommandCommandline,
   buildScriptCommandline,
@@ -254,10 +254,12 @@ export function CommandsPageView(props: {
   const [, setBadgesVersion] = useState(0)
   const commandInputRef = useRef<HTMLTextAreaElement | null>(null)
 
-  const canRun = useMemo(() => {
-    if (webTerminals(ctx) === undefined) return false
-    return serviceOf(ctx)?.isTabEnabled(CMD_RUN_TAB_TYPE) === true
-  }, [ctx])
+  // 运行能力门控：结论带**原因**（宿主终端服务缺席 / 执行页类型被停用），
+  // 按钮 title 与页内提示行共用同一文案——旧实现的布尔 canRun 只给一个笼统
+  // 的悬停 title，失败原因不可见（「配置了无法执行」的静默之一）。
+  const runGate = useMemo(() => commandsRunGateOf(ctx), [ctx])
+  const canRun = runGate.ok
+  const runGateTextKey = runGate.ok ? undefined : commandsRunGateTextKey(runGate)
 
   /** 把一份列表写进指定 scope 的 blob（同一条串行队列，天然防丢写）。 */
   const writeScope = useCallback((target: CommandsScope, updater: (blob: Record<string, unknown>) => Record<string, unknown>): void => {
@@ -370,10 +372,18 @@ export function CommandsPageView(props: {
     ...(varCtx.git !== undefined ? { git: varCtx.git } : {}),
   }), [cwd, scope.sessionId, varCtx])
 
-  /** mint 执行 tab：park 紧贴 openTab（一次性 seed；被拒的 open 不留残留）。 */
+  /** mint 执行 tab：park 紧贴 openTab（一次性 seed；被拒的 open 不留残留）。
+   *  门控失败时**带原因**记 warn（UI 已禁用入口，这里兜底诊断日志），不再静默。 */
   const mintRun = useCallback((request: { title: string; commandline: string; sourceKey: string; points: InteractionPoint[] }): void => {
+    if (!runGate.ok) {
+      console.warn(`[dsh-better-sidebar] cmd-run mint refused: ${commandsRunGateTextKey(runGate)}`)
+      return
+    }
     const service = serviceOf(ctx)
-    if (service === undefined || !service.isTabEnabled(CMD_RUN_TAB_TYPE)) return
+    if (service === undefined) {
+      console.warn('[dsh-better-sidebar] cmd-run mint refused: openTab service unavailable')
+      return
+    }
     parkCmdRun({
       title: request.title,
       commandline: request.commandline,
@@ -381,7 +391,7 @@ export function CommandsPageView(props: {
       ...(request.points.length > 0 ? { interactionPoints: request.points } : {}),
     })
     service.openTab({ type: CMD_RUN_TAB_TYPE, title: request.title })
-  }, [ctx])
+  }, [ctx, runGate])
 
   /** 弹窗的「运行」：substitute → 铸 tab（脚本按需落临时副本）。 */
   const finishRun = useCallback(async (request: RunRequest, values: Record<string, string>): Promise<void> => {
@@ -1023,8 +1033,8 @@ export function CommandsPageView(props: {
                       <button
                         type="button"
                         className={css.iconButton}
-                        aria-label={t('commandsRun')}
-                        title={canRun ? t('commandsRun') : t('commandsRunUnavailable')}
+                        aria-label={canRun ? t('commandsRun') : t(runGateTextKey ?? 'commandsRunUnavailable')}
+                        title={canRun ? t('commandsRun') : t(runGateTextKey ?? 'commandsRunUnavailable')}
                         disabled={!canRun}
                         onClick={() => { runCommand(row.item) }}
                       >
@@ -1159,8 +1169,8 @@ export function CommandsPageView(props: {
                               <button
                                 type="button"
                                 className={css.iconButton}
-                                aria-label={t('commandsRun')}
-                                title={canRun ? t('commandsRun') : t('commandsRunUnavailable')}
+                                aria-label={canRun ? t('commandsRun') : t(runGateTextKey ?? 'commandsRunUnavailable')}
+                                title={canRun ? t('commandsRun') : t(runGateTextKey ?? 'commandsRunUnavailable')}
                                 disabled={!canRun}
                                 onClick={() => { runScript(match, row.item) }}
                               >
@@ -1197,7 +1207,10 @@ export function CommandsPageView(props: {
         </div>
       )}
 
-      {!canRun && <div className={css.hint}>{t('commandsRunUnavailable')}</div>}
+      {/* 运行能力缺席的**可见**原因（不再只靠悬停 title；与按钮共用同一文案）。 */}
+      {!canRun && runGateTextKey !== undefined && (
+        <div className={`${css.hint} ${css.hintInvalid}`} role="alert">{t(runGateTextKey)}</div>
+      )}
       {!workspaceAvailable && <div className={css.hint}>{t('commandsScopeWorkspaceUnavailable')}</div>}
         </>
       )}

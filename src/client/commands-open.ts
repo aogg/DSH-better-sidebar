@@ -173,6 +173,18 @@ export function buildCommandCommandline(command: string, cwd: string | undefined
   return dir === undefined ? command : `cd ${shellQuote(dir)} && ${command}`
 }
 
+/**
+ * 从命令行解析运行目录（用户执行日志的 workdir 标注）：`buildCommandCommandline`
+ * / `buildScriptCommandline` 的 `cd 'dir' && ` 前缀是唯一线索。shellQuote 只用
+ * `'\''` 转义单引号，所以前缀可精确匹配（目录内容 = 非 `'` 字符或 `'\''`
+ * 转义序列），再反转义还原。无前缀 / 解不出 → undefined（视图不显示该字段）。
+ */
+export function workdirFromCommandline(commandline: string): string | undefined {
+  const match = /^cd '((?:[^']|'\\'')+)' && /.exec(commandline)
+  if (match === null) return undefined
+  return match[1]!.replace(/'\\''/g, '\'')
+}
+
 /* ── 变量弹窗的「上次值」记忆（localStorage，按 sourceKey） ───────────── */
 
 const CMD_VAR_PREFIX = 'dsh-better-sidebar:cmdvar:'

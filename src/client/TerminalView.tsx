@@ -56,6 +56,7 @@ import {
   CWD_FIELD, bottomTerminalContentId, nextTerminalMeta, terminalCwdOf, terminalInstanceOf, terminalRunOf, webTerminals,
   type HostTerminalEnvironment, type HostTerminalView, type HostTerminalViewState,
 } from './terminal-client.ts'
+import { useTerminalHoldRecovery } from './terminal-hold-recovery.ts'
 import { attachPasteTakeover, bindSurfaceTheme } from './terminal-surface.ts'
 import { TerminalCommandRecorder } from './terminal-history.ts'
 import { terminalHistoryLimitOf, SIDEBAR_PREFS_DEFAULTS } from '../prefs-shared.ts'
@@ -115,6 +116,10 @@ export function TerminalBottomView({ ctx, scope, tab, visible, store }: Terminal
     if (model === undefined) return
     return model.mount()
   }, [model])
+
+  // 0.3 窗口 hold 释放竞态的自恢复（与 cmd-run 同一根因、同一修法，见
+  // terminal-hold-recovery.ts）：bottom 终端同样不在宿主 retainTabs 名单里。
+  useTerminalHoldRecovery(model, state)
 
   /**
    * 「新建终端」：bump meta 的世代即铸新壳。同拍去重：连点/点按+快捷键落在同

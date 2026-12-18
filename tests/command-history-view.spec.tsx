@@ -18,9 +18,11 @@ import { CommandsPageView } from '../src/client/CommandsPageView.tsx'
 import { createSidebarStore } from '../src/client/state.ts'
 import { api } from '../src/client/api.ts'
 import { consumeCmdRun } from '../src/client/commands-open.ts'
+import { resetExecLogRows, execLogRowsOf } from '../src/client/exec-log-store.ts'
 import { CMD_RUN_TAB_TYPE } from '../src/commands-config.ts'
 import { t } from '../src/client/locales.ts'
 import type { ExecCommandRow } from '../src/command-history-extract.ts'
+import type { ExecLogRow } from '../src/exec-log.ts'
 import type { Context } from '../src/context-types.ts'
 
 import { setupReactAct } from './test-utils.ts'
@@ -151,6 +153,11 @@ beforeEach(() => {
   Object.defineProperty(globalThis.navigator, 'language', { value: 'zh-CN', configurable: true })
   pushSockets.length = 0
   vi.stubGlobal('WebSocket', PushSocket)
+  // 用户执行日志：默认空库（路由哑答），并把页内共享 store 清到干净状态——
+  // store 挂在 globalThis 的 sharedSlot 上，同一文件里的用例会互相看见。
+  vi.spyOn(api, 'commandsExecLog').mockResolvedValue({ rows: [], capped: false })
+  resetExecLogRows('session', [])
+  resetExecLogRows('other', [])
 })
 
 afterEach(() => {
@@ -227,15 +234,34 @@ describe('CommandHistoryView', () => {
     }
   })
 
-  it('无终端服务：再次运行按钮禁用并给提示行', async () => {
+  it('无终端服务：再次运行按钮禁用并给**带原因**的提示行（不再静默笼统）', async () => {
     mockHistory(ROWS)
     const view = await mountView({ ctx: fakeContext() })
     try {
       for (const button of view.container.querySelectorAll<HTMLButtonElement>('[data-dsh-history-rerun]')) {
         expect(button.disabled).toBe(true)
-        expect(button.title).toBe(t('commandsRunUnavailable'))
+        expect(button.title).toBe(t('commandsRunUnavailableTerminals'))
       }
-      expect(view.container.textContent).toContain(t('commandsRunUnavailable'))
+      expect(view.container.textContent).toContain(t('commandsRunUnavailableTerminals'))
+    } finally {
+      await view.unmount()
+    }
+  })
+
+  it('执行页类型被停用：禁用原因换成「已停用」文案', async () => {
+    mockHistory(ROWS)
+    const get = (key: string): unknown => {
+      if (key === 'webTerminals') return { view: () => undefined, close: () => undefined, recover: () => undefined }
+      if (key === 'betterSidebar') return { isTabEnabled: (id: string) => id !== CMD_RUN_TAB_TYPE, openTab: vi.fn() }
+      return undefined
+    }
+    const view = await mountView({ ctx: { get } as unknown as Context })
+    try {
+      for (const button of view.container.querySelectorAll<HTMLButtonElement>('[data-dsh-history-rerun]')) {
+        expect(button.disabled).toBe(true)
+        expect(button.title).toBe(t('commandsRunUnavailableTabDisabled'))
+      }
+      expect(view.container.textContent).toContain(t('commandsRunUnavailableTabDisabled'))
     } finally {
       await view.unmount()
     }
@@ -329,6 +355,163 @@ describe('CommandsPageView 页内双 tab', () => {
       await flushEffects()
       expect(view.container.querySelector('[data-dsh-commands-history]')).toBeNull()
       expect(view.container.textContent).toContain(t('commandsEmpty'))
+    } finally {
+      await view.unmount()
+    }
+  })
+})
+
+/** 用户执行行夹具：ok（带输出尾）/ running（无输出）/ stopped。 */
+const USER_ROWS: ExecLogRow[] = [
+  {
+    id: 'u2', sessionId: 'session', source: 'command', name: '部署脚本',
+    commandline: `cd '${MAIN}' && bash deploy.sh`, workdir: MAIN,
+    startedAt: 1_700_000_005_000, finishedAt: 1_700_000_007_500,
+    status: 'ok', exitCode: 0, outputTail: 'hello\nworld',
+  },
+  {
+    id: 'u1', sessionId: 'session', source: 'rerun', name: '',
+    commandline: 'echo hi', startedAt: 1_700_000_006_000, status: 'running',
+  },
+  {
+    id: 'u3', sessionId: 'session', source: 'script', name: '巡检',
+    commandline: `bash '${MAIN}/scripts/check.sh'`,
+    startedAt: 1_700_000_004_000, finishedAt: 1_700_000_004_800,
+    status: 'stopped',
+  },
+]
+
+/** list 哑答用户行（写 op 哑答空结果）。 */
+function mockExecLogList(rows: ExecLogRow[]): void {
+  vi.spyOn(api, 'commandsExecLog').mockImplementation(async (payload) => {
+    const op = (payload as { op?: string }).op
+    if (op === 'list') return { rows, capped: false }
+    return { rows: [], capped: false }
+  })
+}
+
+describe('CommandHistoryView 用户执行分区', () => {
+  it('list 首拉入库；与 agent 行按时间新→旧并成一个列表，徽标区分来源', async () => {
+    mockHistory(ROWS)
+    mockExecLogList(USER_ROWS)
+    const view = await mountView({ ctx: fakeContext() })
+    try {
+      const items = [...view.container.querySelectorAll('[data-dsh-history-item], [data-dsh-execlog-item]')]
+      // 时间轴：u2 的 finishedAt(007500) > u1 的 startedAt(006000) > u3 的
+      // finishedAt(004800) > agent 行。
+      expect(items.map(item => item.getAttribute('data-dsh-execlog-item') ?? item.getAttribute('data-dsh-history-item')))
+        .toEqual(['u2', 'u1', 'u3', 'c3', 'c2', 'c1'])
+      expect(view.container.textContent).toContain(t('commandsExecLogSourceUser'))
+      expect(view.container.textContent).toContain(t('commandsExecLogStatusStopped'))
+      expect(view.container.textContent).toContain('部署脚本')
+    } finally {
+      await view.unmount()
+    }
+  })
+
+  it('来源筛选：用户档只看用户行，Agent 档只看工具调用', async () => {
+    mockHistory(ROWS)
+    mockExecLogList(USER_ROWS)
+    const view = await mountView({ ctx: fakeContext() })
+    try {
+      const segments = [...view.container.querySelectorAll<HTMLButtonElement>('[data-dsh-history-source] [role="tab"]')]
+      expect(segments.map(button => button.textContent))
+        .toEqual([t('commandsExecLogSourceUser'), t('commandsExecLogSourceAgent'), t('commandsExecLogSourceAll')])
+      await act(async () => { segments[0]!.click() })
+      await flushEffects()
+      expect(view.container.querySelectorAll('[data-dsh-history-item]')).toHaveLength(0)
+      expect(view.container.querySelectorAll('[data-dsh-execlog-item]')).toHaveLength(3)
+      // 空会话的 user 档给专属空态文案。
+      expect(view.container.textContent).not.toContain(t('commandsExecLogEmpty'))
+      await act(async () => { segments[1]!.click() })
+      await flushEffects()
+      expect(view.container.querySelectorAll('[data-dsh-execlog-item]')).toHaveLength(0)
+      expect(view.container.querySelectorAll('[data-dsh-history-item]')).toHaveLength(3)
+    } finally {
+      await view.unmount()
+    }
+  })
+
+  it('用户行展开详情：命令行/运行目录/输出尾；无输出行给「进执行 tab」占位', async () => {
+    mockHistory([])
+    mockExecLogList(USER_ROWS)
+    const view = await mountView({ ctx: fakeContext(), cwd: MAIN })
+    try {
+      const rowMainOf = (id: string): HTMLButtonElement => {
+        const row = [...view.container.querySelectorAll<HTMLButtonElement>('[data-dsh-execlog-row]')]
+          .find(button => button.closest('[data-dsh-execlog-item]')?.getAttribute('data-dsh-execlog-item') === id)
+        expect(row, `execlog row ${id}`).toBeDefined()
+        return row!
+      }
+      // 展开是单选：先点 u3（stopped、无采集输出 → 占位提示），再点 u2（有
+      // 输出尾）→ 详情切到 u2 显示全文。
+      await act(async () => { rowMainOf('u3').click() })
+      await flushEffects()
+      const stoppedDetail = view.container.querySelector('[data-dsh-execlog-detail]')
+      expect(stoppedDetail).not.toBeNull()
+      expect(stoppedDetail!.textContent).toContain(t('commandsExecLogOutputPlaceholder'))
+      await act(async () => { rowMainOf('u2').click() })
+      await flushEffects()
+      const details = [...view.container.querySelectorAll('[data-dsh-execlog-detail]')]
+      expect(details).toHaveLength(1)
+      expect(details[0]!.textContent).toContain(`cd '${MAIN}' && bash deploy.sh`)
+      expect(details[0]!.textContent).toContain('hello\nworld')
+      expect(details[0]!.textContent).toContain('.') // workdir 在 cwd 之下显示相对
+    } finally {
+      await view.unmount()
+    }
+  })
+
+  it('用户行再次运行：命令行原样沿用，sourceKey=history:<rowId>（rerun 来源）', async () => {
+    mockHistory([])
+    mockExecLogList(USER_ROWS)
+    const openTab = vi.fn()
+    const view = await mountView({ ctx: fakeContext({ openTab }) })
+    try {
+      const button = [...view.container.querySelectorAll<HTMLButtonElement>('[data-dsh-execlog-rerun]')]
+        .find(candidate => candidate.closest('[data-dsh-execlog-item]')?.getAttribute('data-dsh-execlog-item') === 'u2')
+      expect(button).toBeDefined()
+      expect(button!.disabled).toBe(false)
+      await act(async () => { button!.click() })
+      expect(openTab).toHaveBeenCalledWith({ type: CMD_RUN_TAB_TYPE, title: '部署脚本' })
+      const seed = consumeCmdRun()
+      expect(seed!.sourceKey).toBe('history:u2')
+      expect(seed!.commandline).toBe(`cd '${MAIN}' && bash deploy.sh`)
+    } finally {
+      await view.unmount()
+    }
+  })
+
+  it('清空用户日志：两段式确认，第二击只清当前会话并同步本地 store', async () => {
+    mockHistory([])
+    mockExecLogList(USER_ROWS)
+    const view = await mountView({ ctx: fakeContext() })
+    try {
+      const clear = () => [...view.container.querySelectorAll<HTMLButtonElement>('[data-dsh-history-toolbar-clear]')]
+        .at(-1)!
+      expect(execLogRowsOf('session')).toHaveLength(3)
+      await act(async () => { clear().click() })
+      await flushEffects()
+      // 第一击只武装（文案换成确认），行还在。
+      expect(clear().textContent).toBe(t('commandsExecLogClearConfirm'))
+      expect(execLogRowsOf('session')).toHaveLength(3)
+      await act(async () => { clear().click() })
+      await flushEffects()
+      expect(api.commandsExecLog).toHaveBeenCalledWith({ op: 'clear', sessionId: 'session' })
+      expect(execLogRowsOf('session')).toHaveLength(0)
+    } finally {
+      await view.unmount()
+    }
+  })
+
+  it('用户执行日志拉取失败：给专属失败提示行，agent 行不受拖累', async () => {
+    mockHistory(ROWS)
+    vi.spyOn(api, 'commandsExecLog').mockRejectedValue(new Error('down'))
+    const view = await mountView({ ctx: fakeContext() })
+    try {
+      expect(view.container.textContent).toContain(t('commandsExecLogLoadFailed'))
+      const items = [...view.container.querySelectorAll('[data-dsh-history-item]')]
+      expect(items).toHaveLength(3)
     } finally {
       await view.unmount()
     }

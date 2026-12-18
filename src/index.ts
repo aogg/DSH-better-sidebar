@@ -71,6 +71,7 @@ import { buildTeamsApi, type SidebarTeamsRoutes } from './team-routes.ts'
 import { buildWorkflowsApi, type SidebarWorkflowRoutes } from './workflow-routes.ts'
 import { buildSidechatApi, sidechatThreadsCensus } from './sidechat-routes.ts'
 import { buildPromptHistoryApi, type HistoryRoutes } from './prompt-history-routes.ts'
+import { createExecLogApi } from './exec-log.ts'
 import { PromptHistoryStore } from './prompt-history-persist.ts'
 import { createPromptHistoryLive } from './prompt-history-live.ts'
 import { createAssistantLiveBuffer, type AssistantLiveBuffer } from './assistant-live.ts'
@@ -923,6 +924,10 @@ function buildApi(
   // fresh from the session logs per request; only the annotations
   // (comments/tags/related groups) own a JSON file. Degrades per
   // src/prompt-history-routes.ts (no list capability → the current session).
+  // 用户执行日志（commands.execLog）：读改写插件 settings 文档的
+  // `pluginSettings['__cmdExecLog']` blob，本模块自带串行写队列（见
+  // src/exec-log.ts）。
+  const execLogApi = createExecLogApi(getSettings)
   return {
     'session.phase': async (payload) => {
       const perfStartedAt = perf.enabled ? performance.now() : 0
@@ -1827,6 +1832,12 @@ function buildApi(
       if (events === undefined) return { rows: [], truncated: false }
       return extractExecCommandRows(events)
     },
+    // 「用户执行日志」：命令页手动触发的 cmd-run 执行记录（append / update /
+    // list / clear，op 分派）。落插件 settings 文档的
+    // `pluginSettings['__cmdExecLog']` blob（全局 + 每行 sessionId 标注；200
+    // 条上限、新→旧、超出丢最旧；outputTail ≤4000 字符打 truncated）。形状与
+    // 归并逻辑在 src/exec-log.ts（纯逻辑，测试直接导入）。
+    'commands.execLog': (payload) => execLogApi.execLog(payload),
     // Side Chat: create a side-thread child seeded with the parent's full
     // log up to now, deliver follow-ups (cold-resuming when the thread's
     // agent is gone), abort a running thread, and release a thread's agent.
